@@ -39,6 +39,7 @@ if (!/^\d+\.\d+\.\d+$/.test(manifest.version) || packOutput[0].version !== manif
 if (JSON.stringify(manifest.exports?.["./provider"]) !== JSON.stringify({ types: "./dist/provider/index.d.ts", import: "./dist/provider/index.js" })
   || manifest.imports?.["#provider-feed-validator"] !== "./dist/provider-validator/providerValidator.js"
   || manifest.imports?.["#provider-validation-context"] !== "./dist/provider-validator/providerValidationContext.js"
+  || manifest.imports?.["#supplier-correction-grammar"] !== "./dist/provider-validator/supplierCorrectionGrammar.js"
   || JSON.stringify(manifest.dependencies) !== JSON.stringify({ ajv: "^8.20.0" })) {
   failures.push("provider export, validator imports or reviewed runtime dependency drifted");
 }

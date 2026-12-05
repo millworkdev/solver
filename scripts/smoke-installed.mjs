@@ -137,8 +137,9 @@ require("node:module").syncBuiltinESMExports();
   const providerProbe = join(workDirectory, "provider-probe.mjs");
   writeFileSync(providerProbe, [
     'import { readFileSync } from "node:fs";',
-    'import { ProviderClient, checkProviderFeed } from "@millwork/solver/provider";',
+    'import { ProviderClient, checkProviderFeed, BillingClient, billingEmitterDigest, composeBillingTask } from "@millwork/solver/provider";',
     'if (typeof ProviderClient !== "function") throw new Error("ProviderClient is missing");',
+    'if (typeof BillingClient !== "function" || typeof billingEmitterDigest !== "function" || typeof composeBillingTask !== "function") throw new Error("Billing companion export closure is incomplete");',
     `const sample = ${JSON.stringify(sampleDirectory)};`,
     'const read = name => JSON.parse(readFileSync(`${sample}/${name}.json`, "utf8"));',
     'const report = checkProviderFeed(read("feed"), { ...read("context"), profile: read("profile") });',
@@ -150,6 +151,60 @@ require("node:module").syncBuiltinESMExports();
   });
   if (providerImport.status !== 0 || !providerImport.stdout.includes("installed provider SDK offline ok")) {
     fail(`installed provider subpath failed: ${providerImport.stdout}${providerImport.stderr}`);
+  }
+  let billingAgentsChecked = 0;
+  for (const agent of ["codex", "claude"]) {
+    const directory = join(userWorkspace, `billing-${agent}`);
+    const initialized = spawnSync(binaryPath, ["supplier", "billing", "init", "--directory", directory, "--agent", agent], {
+      cwd: userWorkspace, encoding: "utf8", env: providerEnvironment,
+    });
+    if (process.platform !== "linux") {
+      if (initialized.status !== 2 || !initialized.stdout.includes("billing_companion_requires_linux")) fail("unsupported billing platform did not refuse");
+      continue;
+    }
+    if (initialized.status !== 0) fail(`installed billing init failed: ${initialized.stdout}${initialized.stderr}`);
+    const profile = JSON.parse(readFileSync(join(directory, "profile.json"), "utf8"));
+    profile.semantics = "snapshot";
+    writeFileSync(join(directory, "profile.json"), JSON.stringify(profile) + "\n", { mode: 0o600 });
+    // Snapshot exports supply typed rows; the default metadata event reader
+    // cannot authorize an identifier-changing event correction.
+    writeFileSync(join(directory, "usage.jsonl"), ["input", "output"].map(token_class => JSON.stringify({
+      schema_version: "millwork.billing-row.v1", source_id: "source_original", record_type: "snapshot",
+      occurred_at: `${profile.period}-01T00:00:00.000Z`, model_key: profile.tariff.model_key, credential_ref: profile.pool_account,
+      token_class, quantity: token_class === "input" ? "10" : "3", unit: "token",
+    }) + "\n").join(""), { mode: 0o600 });
+    let manifestSha;
+    for (const command of ["doctor", "compile", "preview", "task"]) {
+      const outcome = spawnSync(binaryPath, ["supplier", "billing", command, "--directory", directory], {
+        cwd: userWorkspace, encoding: "utf8", env: providerEnvironment,
+      });
+      if (outcome.status !== 0) fail(`installed billing ${command} failed: ${outcome.stdout}${outcome.stderr}`);
+      if (command === "task" && !JSON.parse(outcome.stdout).task.includes(`using ${agent}`)) fail("billing task lost its agent profile");
+      if (command === "compile") manifestSha = JSON.parse(outcome.stdout).manifest_sha256;
+    }
+    const packet = { schema_version: "millwork.supplier-correction.v1", reason_code: "source_mapping", field_path: "request_key",
+      rule_id: "identifier_alias", source_ref: "source_fixture", manifest_sha256: manifestSha, source_group_band: null, next_action: "repair_source" };
+    const originalSource = readFileSync(join(directory, "usage.jsonl"), "utf8"), corrected = join(userWorkspace, `corrected-${agent}`);
+    const repair = spawnSync(binaryPath, ["supplier", "billing", "repair", "--directory", directory, "--output-directory", corrected], {
+      cwd: userWorkspace, encoding: "utf8", env: providerEnvironment,
+      input: JSON.stringify({ packet, rule: { field: "request_key", operation: "identifier_alias", aliases: { source_original: "source_corrected" } } }),
+    });
+    if (repair.status !== 0 || JSON.parse(repair.stdout).job_created !== false) fail(`installed correction failed: ${repair.stdout}${repair.stderr}`);
+    if (readFileSync(join(directory, "usage.jsonl"), "utf8") !== originalSource) fail("correction changed the sealed source");
+    const correctedManifest = JSON.parse(readFileSync(join(corrected, "manifest.json"), "utf8"));
+    if (correctedManifest.supersedes_manifest_sha256 !== manifestSha || correctedManifest.source_revision !== 2) fail("correction lost its source revision");
+    const evidence = spawnSync(binaryPath, ["supplier", "billing", "dispute-fixture", "--directory", directory], {
+      cwd: userWorkspace, encoding: "utf8", env: providerEnvironment, input: JSON.stringify(packet),
+    });
+    if (evidence.status !== 0 || JSON.parse(evidence.stdout).authority !== "fixture_only_not_filed") fail(`installed dispute fixture failed: ${evidence.stdout}${evidence.stderr}`);
+    billingAgentsChecked++;
+  }
+  if (billingAgentsChecked === 2) {
+    process.stdout.write("installed billing companion ok (curated export closure, both agent profiles, offline folder compile, network denied)\n");
+    process.stdout.write("installed correction kit ok (closed packet, immutable source revision, dispute fixture, network denied)\n");
+  } else {
+    process.stdout.write("installed billing companion SKIPPED (requires Linux; platform refusal verified)\n");
+    process.stdout.write("installed correction kit SKIPPED (requires Linux; no repair executed)\n");
   }
   // A failed check has a failing exit status and cannot look like a usable feed.
   const invalidFeed = JSON.parse(readFileSync(join(sampleDirectory, "feed.json"), "utf8"));

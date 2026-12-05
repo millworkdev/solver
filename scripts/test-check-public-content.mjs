@@ -86,12 +86,15 @@ test("the kit's reserved placeholder hosts are legal and their lookalikes are no
 
 test("the CLI login loopback literals are legal and concrete destinations are not", () => {
   for (const url of [
-    "http://127.0.0.1",
+    "http://127.0.0.1:0/callback",
     "http://127.0.0.1:${address.port}/callback?state=${encodeURIComponent(state",
   ]) {
     assert.deepEqual(scanTextContent("dist/provider/supplierCli.js", url, existsAlways), [], url);
   }
   for (const url of [
+    "http://127.0.0.1",
+    "http://127.0.0.1:0/other",
+    "http://127.0.0.1:8080/callback",
     "http://127.0.0.1:8080/other",
     "http://127.0.0.1.evil.example",
   ]) {

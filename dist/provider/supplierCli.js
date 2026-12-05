@@ -44,6 +44,11 @@ function readJson(file) {
 }
 export async function runSupplierCli(args) {
     const command = args[0];
+    if (command === "billing") {
+        const { runBillingCli } = await import("./billingCli.js");
+        await runBillingCli(args.slice(1));
+        return;
+    }
     if (command === 'statement') {
         await runStatementCli(args.slice(1));
         return;
@@ -161,7 +166,7 @@ const OFFER_HELP = `Millwork provider tools
   millwork offer check-online --feed <feed.json> --if-match <feed_etag> [--json]
   millwork offer deprecate <route-id> --revision <revision-id> --subject-sha256 <digest> --if-match <feed_etag> --yes [--json]
   millwork offer supply grants [--json]
-  millwork offer supply requests [--cursor <request-id>] [--json]
+  millwork offer supply requests [--cursor <opaque-cursor>] [--json]
   millwork offer supply request <request-id> [--json]
   millwork offer supply statements [--json]
   millwork offer supply statement <statement-id> [--json]
@@ -267,7 +272,7 @@ function parseSupplyCommand(args) {
     }
     return { command: "supply", supply: { noun, ...(id ? { id } : {}) }, flags };
 }
-const LOGIN_SCOPES = ["provider:read", "provider:feed", "supply:read", "statement:read", "statement:preflight", "statement:commit"];
+const LOGIN_SCOPES = ["provider:read", "provider:feed", "supply:read", "statement:read", "statement:preflight", "statement:commit", "meter:write", "earnings:read", "dispute:prepare"];
 function parseLoginCommand(args) {
     const flags = new Map();
     let position = 1;
@@ -292,7 +297,7 @@ function parseLoginCommand(args) {
     if (days !== "1" && days !== "7" && days !== "30")
         throw new OfferUsageError("Login lifetime must be 1, 7, or 30 days.");
     const scopes = typeof flags.get("--scopes") === "string" ? String(flags.get("--scopes")).split(",") : ["provider:read", "provider:feed"];
-    if (scopes.length < 1 || scopes.length > 6 || new Set(scopes).size !== scopes.length || scopes.some(scope => !LOGIN_SCOPES.includes(scope))) {
+    if (scopes.length < 1 || scopes.length > LOGIN_SCOPES.length || new Set(scopes).size !== scopes.length || scopes.some(scope => !LOGIN_SCOPES.includes(scope))) {
         throw new OfferUsageError("Login scopes must be provider scopes.");
     }
     if (scopes.some(scope => scope.startsWith("statement:")))
@@ -326,46 +331,46 @@ function unpackStoredCredential(raw, apiBase) {
     }
     return match[2];
 }
-export function osCredentialStore(kind) {
+export function osCredentialStore(kind, service = "millwork-provider-key") {
     if (kind === "darwin")
-        return macCredentialStore();
+        return macCredentialStore(service);
     if (kind === "linux")
-        return linuxCredentialStore();
-    return windowsCredentialStore();
+        return linuxCredentialStore(service);
+    return windowsCredentialStore(service);
 }
 function commandExists(command) {
     const result = spawnSync(process.platform === "win32" ? "where" : "which", [command], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
     return result.status === 0;
 }
-function detectOsCredentialStore() {
+export function detectOsCredentialStore(service = "millwork-provider-key") {
     if (process.platform === "darwin" && commandExists("security"))
-        return macCredentialStore();
+        return macCredentialStore(service);
     if (process.platform === "linux" && commandExists("secret-tool"))
-        return linuxCredentialStore();
+        return linuxCredentialStore(service);
     if (process.platform === "win32" && commandExists("powershell.exe"))
-        return windowsCredentialStore();
+        return windowsCredentialStore(service);
     return { available: false, write() { throw new OfferUsageError("The provider key could not be stored."); }, read: () => undefined };
 }
-function macCredentialStore() {
+function macCredentialStore(service = "millwork-provider-key") {
     return { available: true,
         write(key) {
-            const result = spawnSync("security", ["-i"], { input: `add-generic-password -U -s millwork-provider-key -a millwork -w ${key}\n`, timeout: 10000, stdio: ["pipe", "ignore", "ignore"] });
+            const result = spawnSync("security", ["-i"], { input: `add-generic-password -U -s ${service} -a millwork -w ${key}\n`, timeout: 10000, stdio: ["pipe", "ignore", "ignore"] });
             if (result.status !== 0)
                 throw new OfferUsageError("The provider key could not be stored.");
         },
         read() {
-            const result = spawnSync("security", ["find-generic-password", "-s", "millwork-provider-key", "-a", "millwork", "-w"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] });
+            const result = spawnSync("security", ["find-generic-password", "-s", service, "-a", "millwork", "-w"], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] });
             const value = result.status === 0 ? result.stdout.trim() : "";
             return value.length > 0 ? value : undefined;
         },
         delete() {
-            const result = spawnSync("security", ["delete-generic-password", "-s", "millwork-provider-key", "-a", "millwork"], { timeout: 10000, stdio: ["ignore", "ignore", "ignore"] });
+            const result = spawnSync("security", ["delete-generic-password", "-s", service, "-a", "millwork"], { timeout: 10000, stdio: ["ignore", "ignore", "ignore"] });
             if (result.status !== 0)
                 throw new OfferUsageError("The provider key could not be removed.");
         } };
 }
-function linuxCredentialStore() {
-    const args = ["service", "millwork-provider-key", "account", "millwork"];
+function linuxCredentialStore(service = "millwork-provider-key") {
+    const args = ["service", service, "account", "millwork"];
     return { available: true,
         write(key) {
             const result = spawnSync("secret-tool", ["store", "--label=Millwork provider key", ...args], { input: key, timeout: 10000, stdio: ["pipe", "ignore", "ignore"] });
@@ -383,8 +388,8 @@ function linuxCredentialStore() {
                 throw new OfferUsageError("The provider key could not be removed.");
         } };
 }
-function windowsCredentialStore() {
-    const run = (script) => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"], { input: script, encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+function windowsCredentialStore(service = "millwork-provider-key") {
+    const run = (script) => spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "-"], { input: script.replaceAll("'millwork-provider-key'", `'${service}'`), encoding: "utf8", timeout: 10000, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
     return { available: true,
         write(key) {
             const result = run(`$secret = @'\n${key}\n'@\n` + WINDOWS_WRITE);
@@ -574,7 +579,8 @@ function waitForLoginCode(timeoutMs) {
             return; settled = true; clearTimeout(timer); action(); };
         const fail = (message) => finish(() => rejectCode(new OfferUsageError(message)));
         const server = createServer((request, response) => {
-            const url = new URL(request.url ?? "/", "http://127.0.0.1");
+            // A parser base only; the actual redirect uses the listener's bound port.
+            const url = new URL(request.url ?? "/", "http://127.0.0.1:0/callback");
             const callbackCode = url.searchParams.get("code");
             const presented = url.searchParams.get("state") ?? "";
             const stateMatches = presented.length === state.length && timingSafeEqual(Buffer.from(presented), Buffer.from(state));
