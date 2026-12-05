@@ -1,6 +1,6 @@
 {
   "name": "@millwork/solver",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "description": "Millwork Solver TypeScript SDK -- typed client, idempotency, retries, and execution event polling.",
   "license": "Apache-2.0",
   "repository": {
@@ -46,6 +46,7 @@
   },
   "imports": {
     "#provider-feed-validator": "./dist/provider-validator/providerValidator.js",
-    "#provider-validation-context": "./dist/provider-validator/providerValidationContext.js"
+    "#provider-validation-context": "./dist/provider-validator/providerValidationContext.js",
+    "#supplier-correction-grammar": "./dist/provider-validator/supplierCorrectionGrammar.js"
   }
 }

@@ -20,7 +20,9 @@ export interface ProviderCredentialStore {
     read(): string | undefined;
     delete?(): void;
 }
-export declare function osCredentialStore(kind: "darwin" | "linux" | "win32"): ProviderCredentialStore;
+type CredentialService = "millwork-provider-key" | "millwork-billing-key";
+export declare function osCredentialStore(kind: "darwin" | "linux" | "win32", service?: CredentialService): ProviderCredentialStore;
+export declare function detectOsCredentialStore(service?: CredentialService): ProviderCredentialStore;
 export declare function storeProviderKey(key: string, filePath: string, apiBase: string): void;
 export declare function readStoredProviderKey(filePath?: string, apiBase?: string): string | undefined;
 export declare function storeProviderCredential(key: string, options: {
@@ -53,3 +55,4 @@ export declare function parseStatementCommand(args: string[]): {
     flags: Map<string, string | true>;
 };
 export declare function runStatementCli(args: string[]): Promise<void>;
+export {};

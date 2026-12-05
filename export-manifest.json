@@ -7,7 +7,7 @@
     "remove the private-only methods, types and CLI commands by exact cuts, each matching exactly once"
   ],
   "aggregate_digest_formula": "sha256 over the sorted lines '<sha256>  ./<path relative to dist>\\n' of every exported file",
-  "file_count": 133,
+  "file_count": 149,
   "files": [
     {
       "path": "dist/cli.d.ts",
@@ -155,15 +155,15 @@
     },
     {
       "path": "dist/httpClient.d.ts",
-      "sha256": "edbbb38e33e7905d0ae03c91e0dccfa5630f631e37c266f9c2564f1047ac520e"
+      "sha256": "f6a4564962126e8290a978a1e8518976a5f220c980436c1341276e58e38a8224"
     },
     {
       "path": "dist/httpClient.js",
-      "sha256": "34fa231c2df910ce5cc3a8b246486d842e012e8717111783271d8bf1c36b8006"
+      "sha256": "af1de694411aa944eae45970500dbe04ae20fa9306840f3afdacf530c3d14702"
     },
     {
       "path": "dist/index.d.ts",
-      "sha256": "cef3e1f3411b2649ad8e86019cdac93b961a7db7d2563ee27c0bb94e7c5b37c1"
+      "sha256": "59ae0eaffacc50559647d313e3e21702c08b7d170f737d22dfe62396403f7fe6"
     },
     {
       "path": "dist/index.js",
@@ -239,7 +239,7 @@
     },
     {
       "path": "dist/modelInventory.d.ts",
-      "sha256": "6eeecdfee69e6f4f26696ab87aa52bfb6b0acbc5599f77ce33380182eca49631"
+      "sha256": "4cbc06a8e30e47c0340065686fab15d5b9e96a6d9c685d41270688331a43f4c5"
     },
     {
       "path": "dist/modelInventory.js",
@@ -286,20 +286,84 @@
       "sha256": "f8e8454d2882589f5d374baf349acf0acf554b7bbc2929ea3199cb040c2679cd"
     },
     {
+      "path": "dist/provider-validator/supplierCorrectionGrammar.d.ts",
+      "sha256": "5a5fa163aad389b968cc195fc748787d13e588dc3666898f722a4f7673e7fa16"
+    },
+    {
+      "path": "dist/provider-validator/supplierCorrectionGrammar.js",
+      "sha256": "1c0d60d4b1f619e2cef05650ccec0c5a5574d2e5457db46a56230fca034d5ce2"
+    },
+    {
+      "path": "dist/provider/billingCli.d.ts",
+      "sha256": "e5aba3ef6a807b7a297fff1becdf48ca2a84573465d0abd1db9860907bbe0a55"
+    },
+    {
+      "path": "dist/provider/billingCli.js",
+      "sha256": "e40733b099af79fb5b2cb7900fa437fbb12e5666601ac39ca99407e119f3c41e"
+    },
+    {
+      "path": "dist/provider/billingClient.d.ts",
+      "sha256": "8c917ba7422086ac0ed2b8aac369f3fa35136e7ce18b95835fd4032682285ffd"
+    },
+    {
+      "path": "dist/provider/billingClient.js",
+      "sha256": "1536237ea58dfb82761ae06fa45fbe09a6a6616ce986e4b256b3a1bfe89c2dca"
+    },
+    {
+      "path": "dist/provider/billingContract.d.ts",
+      "sha256": "977bdbd9d65b97c71623eec2691c1e02f26351c6f44e03f27ccf7c2f69c82c89"
+    },
+    {
+      "path": "dist/provider/billingContract.js",
+      "sha256": "0cb56422508fbad72b0c5f54c90273816f8dd7e8d9da0310b1897233ccfe3aa5"
+    },
+    {
+      "path": "dist/provider/billingCorrection.d.ts",
+      "sha256": "5b88a6c7a564e4d2a567349be6920db617fbad5eb39e62f2e3fb35c747d03964"
+    },
+    {
+      "path": "dist/provider/billingCorrection.js",
+      "sha256": "b7a07a5eefd22a0a9fbebfc28206f63da768a3570563b0e87d356ba529cd9a15"
+    },
+    {
+      "path": "dist/provider/billingCredentials.d.ts",
+      "sha256": "d54343a8eeff48b3c0f6391d3f3b263bd69c9f3c286d750838724f400c1a563a"
+    },
+    {
+      "path": "dist/provider/billingCredentials.js",
+      "sha256": "1d0514bda94718223b0b784278393ad72a6e397cfb368534df6ea43314b73b62"
+    },
+    {
+      "path": "dist/provider/billingEmitter.d.ts",
+      "sha256": "b05be4caeaf1a110e588957cb6a6aa9a59a9afd78776f6279df2b55d0b8b639d"
+    },
+    {
+      "path": "dist/provider/billingEmitter.js",
+      "sha256": "c0745ace053f4bc343bc51b7ee03d09b1a908366790ae96ed1d4754fdd40b53b"
+    },
+    {
+      "path": "dist/provider/billingFolder.d.ts",
+      "sha256": "44643ad326153bd3e0969777302a6fa6564f19f21d59a3770b9fc7942d897a61"
+    },
+    {
+      "path": "dist/provider/billingFolder.js",
+      "sha256": "6e2346c85e36ba3b4583417433dd4331911b74467cc0f90a69a861a143a411d1"
+    },
+    {
       "path": "dist/provider/index.d.ts",
-      "sha256": "c3f91da3223e5733e3ad8057c7ab7d83f0b79c036f049318309549220b9e4cef"
+      "sha256": "bae6924b23b806f1a388941e31ad239327e8938ee8bf51ee1dcc391825c75e16"
     },
     {
       "path": "dist/provider/index.js",
-      "sha256": "0e17f0ee223ebd9aa6bf8dfa1cd53e25bd6d9834b6433ff84f3e23d35f2ec593"
+      "sha256": "03be91ba2ab1f6134bd8aff8f610cf80df2d19ca136ed7aef72fc6e091c1c6a1"
     },
     {
       "path": "dist/provider/supplierCli.d.ts",
-      "sha256": "a781d0ff4f08800513b6caba4b32eebeb0ccc01da8bf470375d938ddc862022c"
+      "sha256": "a43071ca876cc46b48ba5f90600604116c1f8fcf195312b772d30dc7f559c1ea"
     },
     {
       "path": "dist/provider/supplierCli.js",
-      "sha256": "fa124ea27bb1351deffa4e78b728fc9ca5267e6e90430f56ce1cfb6825891232"
+      "sha256": "538e85eff13d738f4cd597e666f8ab2e652021ffcc14ff110f11ec405ab53e36"
     },
     {
       "path": "dist/provider/webhookVerifier.d.ts",
@@ -542,5 +606,5 @@
       "sha256": "eba4a7197006215a72303b4b19f092eafd7ce09abd5394801c37ea6093b76f4c"
     }
   ],
-  "aggregate_sha256": "1831e5488521221d8c02f905371eb7d6078321176f2d06cabc3ce2b1af881935"
+  "aggregate_sha256": "6f65c8402f7cb53dbbc7b1253310e14ae278e8766e17821551c07aad7793a774"
 }

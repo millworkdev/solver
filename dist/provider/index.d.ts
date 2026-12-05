@@ -1,4 +1,15 @@
 import { buildSupplierStatement, checkSupplierStatement, parseSupplierStatement, type StatementDocument } from '#provider-feed-validator';
+export { BILLING_VERSION, BILLING_SCOPES, BILLING_STATUS_SCHEMA, BillingError, canonical as canonicalBilling, digest as billingDigest, parseBillingProfile, parseBillingRow, parseBillingStatus } from "./billingContract.js";
+export type { BillingProfile, BillingRow, BillingManifest, BillingStatus, BillingDisputeDraft } from "./billingContract.js";
+export { BillingFolder, compileBillingFolder, billingPreview } from "./billingFolder.js";
+export { billingEmitterDigest, emitBillingUsage } from "./billingEmitter.js";
+export { BillingClient } from "./billingClient.js";
+export type { BillingCredential, BillingCredentialReader } from "./billingClient.js";
+export type { BillingCompanionScope, BillingCompanionReadout, BillingCompanionOptions } from './billingContract.js';
+export { composeBillingTask } from "./billingCli.js";
+export { BILLING_CORRECTION_VERSION, BILLING_CORRECTION_FIELDS, BILLING_CORRECTION_RULES, parseBillingCorrectionPacket, parseBillingSourceRule, parseBillingCorrectionRequest, applyBillingSourceRule, repairBillingFolder, prepareBillingDisputeFixture, summarizeBillingStatus } from "./billingCorrection.js";
+export type { BillingCorrectionPacket, BillingSourceRule, BillingCorrectionRequest, BillingCorrectionResult } from "./billingCorrection.js";
+export { billingCredentialReader, billingPrivateFileStore, renewBillingCredential } from "./billingCredentials.js";
 export { verifyProviderWebhook } from './webhookVerifier.js';
 export type { ProviderWebhookNotification, ProviderWebhookVerificationInput, ProviderWebhookVerification } from './webhookVerifier.js';
 export { buildSupplierStatement, checkSupplierStatement, parseSupplierStatement };
@@ -18,7 +29,7 @@ export interface SupplierStatementVerification {
         request_id: string | null;
         outcome: 'verified' | 'exception' | 'duplicate';
         reason_code: string;
-        facts_revision: string | null;
+        facts_revision?: string | null;
     }>;
 }
 export interface RecordedSupplierStatement extends SupplierStatementVerification {
@@ -304,6 +315,15 @@ export interface ProviderDeprecation {
     lifecycle?: ProviderLifecycleOutcome;
     next: ProviderNextStep;
 }
+export interface ProviderWithdrawal {
+    route_id: string;
+    revision_id: string;
+    revision: number;
+    state: "retired";
+    listed: false;
+    lifecycle?: ProviderLifecycleOutcome;
+    next: ProviderNextStep;
+}
 export declare const PROVIDER_SECRET_REPLAY_RECOVERY = "List the existing keys, or revoke the key whose secret was lost, then explicitly mint a new key. The old secret cannot be recovered; do not repeat the creation request.";
 /** A withheld once-only secret is a recovery task, never a retryable creation. */
 export declare class ProviderSecretReplayUnavailableError extends SolverApiError {
@@ -367,6 +387,11 @@ export declare class ProviderClient {
         subject_sha256: string;
         lifecycle: "deprecated";
     }, ifMatch: string): Promise<ProviderDeprecation>;
+    /** Withdrawal consumes the exact server-held approval; it is never retried. */
+    withdrawRoute(routeId: string, input: {
+        revision_id: string;
+        subject_sha256: string;
+    }, ifMatch: string, approvalId: string): Promise<ProviderWithdrawal>;
     profile(): Promise<ProviderProfileView>;
     validationContext(): Promise<ProviderIssuedValidationContext>;
     updateProfile(profile: ProviderProfile, profileRevision: number): Promise<{
@@ -386,13 +411,13 @@ export declare class ProviderClient {
     verifyDomain(challengeId: string): Promise<{
         verified: boolean;
     }>;
-    submitFeed(feed: ProviderFeed, ifMatch: string): Promise<ProviderFeedSubmission>;
+    submitFeed(feed: ProviderFeed, ifMatch: string, approvalId?: string): Promise<ProviderFeedSubmission>;
     feedSource(): Promise<ProviderFeedSource>;
     configureFeedSource(body: {
         feed_url: string;
         enabled?: boolean;
         pull_interval_seconds?: number;
-    }): Promise<ProviderFeedSource>;
+    }, approvalId?: string): Promise<ProviderFeedSource>;
     refreshFeed(ifMatch: string, dryRun?: boolean): Promise<ProviderPullReport>;
     feedPulls(): Promise<{
         pulls: ProviderPullHistoryEntry[];

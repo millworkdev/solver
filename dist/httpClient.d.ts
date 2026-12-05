@@ -20,6 +20,8 @@ export interface RequestOptions {
     idempotencyKey?: string;
     /** Caller-owned feed revision; never refreshed or retried automatically. */
     ifMatch?: string;
+    /** Reference to server-held, one-use human approval; never client consent. */
+    machineApprovalId?: string;
 }
 /**
  * Which side of the safe-transport boundary a request sits on.

@@ -220,3 +220,216 @@ Use only the permitted scopes and pass its secret privately as
 A customer execution key cannot replace it. Keep secrets out of command
 arguments, files and logs. The package enables no organization or route.
 See [the provider guide](https://docs.getmillwork.dev/providers/index).
+
+## Prepare a billing-only folder
+
+This source candidate adds an offline billing companion for Linux and a typed
+upload client. Production ingestion is not available from this change. Check
+`millwork supplier billing --help` in the installed version before proceeding.
+Codex and Claude use the same commands and data contract; the `--agent` choice
+changes only the prepared handoff label. The companion requires Node.js 20 or
+later and Linux `/proc/self/fd` directory traversal. It refuses other systems
+before opening a folder. A native macOS or Windows companion is not claimed.
+
+1. Select an absolute, billing-only folder on the machine running the gateway.
+   Do not select the application directory or a folder containing a dotenv file,
+   account configuration, keys, prompts, responses, customer IDs or bank data.
+   Create the new folder with one of these commands:
+
+   ```bash
+   millwork supplier billing init --directory /srv/provider/billing-export --agent codex
+   # For Claude, use the same command with --agent claude.
+   ```
+
+   The sample has example identity and no network side effects. An existing
+   directory is never replaced. The folder may contain only `profile.json`,
+   `usage.jsonl`, compiled `chunk-000000.jsonl` files and `manifest.json`.
+   The companion rejects symlinks, special files, hardlinks, files owned by
+   another user, and group/world-writable files or folders.
+
+2. Review `profile.json` with the provider. Replace the example supplier, isolated
+   Pool Account, Schedule digest, UTC period, model, token classes, exact decimal
+   Tariff rates and approved API/dashboard origins. Keep `billing_folder` equal
+   to the selected absolute path and `emitter_sha256` equal to the installed
+   reference reader digest supplied by `init`. Record source revision, event or
+   cumulative-snapshot semantics, finalization lag and any declared coverage
+   exclusion. Idle, committed-capacity and minimum-charge fields require the
+   legacy process: the revised-mode profile refuses them and names the class of
+   field. A bare vLLM reader is not supported. `server_aggregate` is cross-check
+   only and cannot establish an amount.
+
+3. Configure the shipped metadata reader rather than asking an agent to write
+   metering code. `metadata_proxy` reads closed events shaped as follows; each
+   quantity is a decimal integer string, including values above JavaScript's
+   safe-integer limit:
+
+   ```json
+   {"source_id":"evt_1","occurred_at":"2026-11-01T00:00:00.000Z","model_key":"example/model","credential_ref":"pool_example","usage":{"input_tokens":"120","output_tokens":"18"}}
+   ```
+
+   The LiteLLM-style reader accepts only `request_id`, `start_time`, `model`,
+   `credential_alias` and `usage: {prompt_tokens, completion_tokens}`. It expects
+   a metadata-only export in that shape, not a raw LiteLLM request/response log.
+   For either reader, the credential reference is the profile's Pool Account
+   alias, never an API key. Both reference readers currently emit per-request
+   event input/output classes. Other contracted classes and snapshot or aggregate
+   exports must supply typed billing rows matching the declared profile.
+
+   ```bash
+   millwork supplier billing emit --directory /srv/provider/billing-export < metadata-only.jsonl
+   millwork supplier billing doctor --directory /srv/provider/billing-export
+   millwork supplier billing compile --directory /srv/provider/billing-export
+   millwork supplier billing preview --directory /srv/provider/billing-export
+   millwork supplier billing task --directory /srv/provider/billing-export
+   ```
+
+   Emission validates the whole metadata event before appending canonical typed
+   rows. Keep the provider's original export outside this folder. Replaying the
+   spool preserves source ID, correction type and token class; it does not create
+   new source identity. The compiler reads at most a bounded line/chunk at a time,
+   seals source/profile/chunk hashes and writes chunks of at most 500 rows and
+   256 KiB. An exact compile retry reuses identical bytes. A changed source needs
+   a new folder/source revision, with `compile --supersedes <old-manifest-sha256>`;
+   it never overwrites an old manifest. Retractions have negative quantities;
+   a lone retraction remains valid. Snapshot totals in the manifest are raw
+   transport control totals across rows, not a summed period balance. Server
+   reconciliation must apply snapshot supersession before determining any floor.
+   No local total is accepted payable.
+
+   Preview shows at most five typed source rows and whether more exist. Task
+   output is a static, digest-bound payload usable by the existing full-page
+   handoff composer; it creates no second dashboard shell and copies no source
+   prose into instructions. An agent treats every source value as data. A
+   support or recovery request never permits adding the application environment
+   or account configuration to this folder or to a support bundle.
+
+4. When the production job service is released for your organization, the
+   signed-in owner renews machine access through the human loopback-PKCE flow:
+
+   ```bash
+   millwork supplier billing login --directory /srv/provider/billing-export
+   millwork supplier billing resume --directory /srv/provider/billing-export
+   millwork supplier billing status --directory /srv/provider/billing-export --sync sync_returned_id
+   ```
+
+   Login shows the approved host, scopes and lifetime for human review. The new
+   path requires organization-scoped `meter:write`, `earnings:read` and
+   `dispute:prepare` access, with a lifetime at most 30 days. Existing user-login
+   credentials cannot substitute. Renewal prints only `key_renewed`; the secret
+   stays in a separately named OS credential store. If the store is unavailable,
+   the human may explicitly approve a file named `billing-credential` outside the
+   billing folder using `--private-credential-file <path> --approve-private-file`.
+   Its existing parent must be owned by that user with mode 0700; the file must
+   be mode 0600. Repeat both options for subsequent commands using that fallback.
+   No key is accepted from an environment variable, dotenv file or command flag
+   on the new path. A different `MILLWORK_PROVIDER_API_URL` is refused. Existing
+   `offer` and `supplier` commands retain their current environment-key behavior.
+
+   An upload makes one attempt per operation. After an uncertain response,
+   explicitly run `resume` with the same sealed folder. The server returns the
+   original `sync_id` and checkpoint; completed chunks are not resent. Every
+   authenticated request refuses redirects, including same-origin redirects.
+   The client checks the original source again before any upload, so replacing
+   a local manifest cannot authorize sending an arbitrary file.
+
+The closed job schema is exported as `BILLING_STATUS_SCHEMA` from
+`@millwork/solver/provider`:
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | `millwork.billing.v1` |
+| `sync_id`, `manifest_sha256` | Original job and sealed-manifest identity |
+| `state` | `draft`, `uploading`, `checking`, `awaiting_provider`, `awaiting_millwork`, `complete`, `failed` |
+| `next_actor` | `provider`, `operator`, `none` |
+| `next_action` | `none`, `resume_upload`, `declare_format`, `fix_and_reupload`, `reexport_window`, `renew_key`, `await_millwork`, `finance_review` |
+| `observed_at` | Authoritative observation time; the CLI reports it as last confirmed, not a claim of current freshness |
+| `checkpoint` | `next_chunk` and SHA-256 of canonical `{manifest_sha256,next_chunk}` |
+
+Unknown fields/enums are refused. `complete` means all chunks were received and
+checked, not that a period was issued or paid. A missing meter feed is represented
+by `awaiting_provider` and a renew/resume/re-export action, without inventing a new
+state. The client paths are `/v1/providers/meter/jobs`, `/{sync_id}`,
+`/{sync_id}/chunks/{index}` and `/{sync_id}/seal` under that collection. Only the
+SDK test fixture implements these paths in this change. The existing production
+login enum and backend remain unchanged. The fixture extends the shipped
+single-use PKCE flow for organization credentials; it is not live access evidence.
+
+
+### Correct a sealed provider feed
+
+Use the closed correction packet from the authorized reconciliation workspace.
+Its schema is `millwork.supplier-correction.v1`; the companion accepts only the
+reason, field, rule, opaque source reference, manifest digest, source-group band
+and next action. It rejects extra prose, expected amounts, comparison details and
+confirmation tokens. A packet asking for finance review or waiting is not repair
+authority.
+
+The source SDK and server share one maintained correction grammar. Opaque packet
+references contain 1–128 ASCII letters, digits, underscores or hyphens; `task-1`
+is a valid reference. Source row identifiers instead use the meter identifier
+grammar, including dots, colons and slashes after an initial letter or digit,
+with its credential exclusions. Neither field is a place for credentials.
+
+Create `correction-request.json` with exactly `packet` and `rule`. The packet is
+the complete closed packet. The rule has exactly `field`, `operation` and
+`aliases`, and must match the packet's named field and rule. For an identifier
+mapping, use `field: "request_key"`, `operation: "identifier_alias"` and an object
+mapping provider-owned source identifiers to their corrected identifiers. The
+companion checks collisions against unchanged identifiers too. Sealed-folder
+repair supports identifier aliases only for a declared snapshot profile. The raw
+cell helpers can trim identifiers, normalize lexical integers without changing
+their value, or normalize explicitly UTC timestamps; those rules cannot change
+already canonical sealed rows and return `rule_not_applicable_to_sealed_source`,
+including signed event-retraction quantities. They never infer a timezone, turn
+null into zero, or change a rate, amount, tax or credit.
+
+```bash
+millwork supplier billing repair --directory /srv/provider/billing-export --output-directory /srv/provider/billing-corrected < correction-request.json
+millwork supplier billing preview --directory /srv/provider/billing-corrected
+millwork supplier billing resume --directory /srv/provider/billing-corrected
+millwork supplier billing status --directory /srv/provider/billing-corrected --sync <returned-sync-id>
+```
+
+Repair is offline and creates no job. It verifies the packet against every sealed
+source, chunk and manifest byte, leaves the original folder untouched, and writes
+a new source revision in a new folder. The new manifest names the old manifest as
+`supersedes_manifest_sha256`. A no-op, wrong manifest, changed source, alias
+collision or existing destination refuses. Source-format values rejected before
+sealing must be corrected in the provider's metadata and passed through the pinned
+reader again; a sealed canonical value is not an invitation to invent new usage.
+
+An existing destination returns `billing_destination_exists`. If copying or
+compiling the new revision fails, repair removes only files it created, checked
+against their recorded inodes through the opened directory. Replaced or unknown
+entries are preserved; `billing_revision_cleanup_refused` retains the original
+failure as its cause. It never recursively removes a selected pathname.
+
+The new revision keeps the profile's declared semantics. Any identifier-changing
+event repair returns `event_correction_requires_retraction` before creating a
+destination or job: a supersession link cannot cancel an old event. Repair does
+not manufacture compensating retractions or switch the source to snapshot mode.
+Snapshot projection uses the revised snapshot. Local manifest totals and job
+receipt projections are transport and retained-evidence controls, not proof of
+cancellation, compensation or accepted payable.
+
+Explicit resume reuses the protected credential and bounded upload/checkpoint
+flow. Query the returned `sync_id`; a new repaired manifest has its own job, while
+retries and status reads retain that job identity. A lost response is not an
+instruction to re-send a chunk blindly: run resume to read the retained checkpoint.
+`last_confirmed_at` remains the server's observation time. Complete still means
+chunks checked, not an issued period or payment.
+Renewal advice is written to stderr; stdout contains one typed JSON result even
+when the protected credential is near expiry.
+
+For an offline, typed dispute-evidence example, supply the same closed packet:
+
+```bash
+millwork supplier billing dispute-fixture --directory /srv/provider/billing-export < closed-packet.json
+```
+
+The result is explicitly `fixture_only_not_filed`, containing source/packet
+identities and a human-review next action. It contains no issued amount, case,
+acceptance or payment claim and sends no request. Real issued-basis review and
+formal dispute filing belong to the authenticated human workflow. These commands
+cannot confirm a charged recheck or file a dispute, and do not change existing
+supplier statement commands.

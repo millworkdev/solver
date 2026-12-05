@@ -11,7 +11,7 @@ export interface ByokBlocker {
 export interface ByokReadiness {
     disposition: "ready" | "needs_action" | "not_available";
     evaluated_at: string;
-    planner_version: "openrouter.inventory/v1" | "openai.inventory/v1" | "gemini.inventory/v1" | "xai.inventory/v1" | "deepseek.inventory/v1" | "fireworks.inventory/v1" | "bedrock.inventory/v1" | "anthropic.inventory/v1" | "byok.inventory/unsupported";
+    planner_version: "openrouter.inventory/v1" | "openai.inventory/v1" | "gemini.inventory/v1" | "xai.inventory/v1" | "deepseek.inventory/v1" | "moonshot.inventory/v1" | "fireworks.inventory/v1" | "bedrock.inventory/v1" | "anthropic.inventory/v1" | "byok.inventory/unsupported";
     policy_revision: number | null;
     blockers: ByokBlocker[];
 }
@@ -29,6 +29,7 @@ export interface ByokTaskEnvelope {
     data_classes: DataClass[];
 }
 export interface ByokRouteFacts {
+    anthropic?: AnthropicInventoryDetails;
     bedrock?: AwsBedrockInventoryDetails;
     fireworks?: FireworksInventoryDetails;
     gemini?: {
@@ -38,6 +39,7 @@ export interface ByokRouteFacts {
         supported_generation_methods: string[] | null;
     };
     xai?: XaiInventoryDetails;
+    moonshot?: MoonshotInventoryDetails;
     deepseek?: DeepSeekInventoryDetails;
     invocation_id: string;
     canonical_id: string | null;
@@ -656,6 +658,39 @@ export interface DeepSeekInventoryDetails {
     anthropic_system_prompt_update: "leading-only" | "in-history" | null;
     published_model_version: string | null;
     published_alias_of: string | null;
+    published_facts_revision: string;
+    published_facts_checked_on: string;
+    published_evidence_refs: string[];
+    conflicting_observation_digests: string[];
+}
+export interface AnthropicInventoryDetails {
+    reader_version: "anthropic.inventory/v1";
+    api_version: "2026-10-21";
+    metadata_valid: boolean;
+    lifecycle: string | null;
+    created_at: string | null;
+    deprecated_at: string | null;
+    retires_at: string | null;
+    model_line: string | null;
+    capabilities: {
+        thinking_supported: boolean | null;
+        thinking_types: Record<string, boolean | null> | null;
+        image_input: boolean | null;
+        pdf_input: boolean | null;
+        structured_outputs: boolean | null;
+        effort_supported: boolean | null;
+        effort_levels: Record<string, boolean | null> | null;
+    };
+}
+export interface MoonshotInventoryDetails {
+    reader_version: "moonshot.inventory/v1";
+    metadata_valid: boolean;
+    created: number | null;
+    supports_image_in: boolean | null;
+    supports_video_in: boolean | null;
+    supports_reasoning: boolean | null;
+    published_lifecycle: "current" | "existing_accounts_only" | "deprecated" | null;
+    published_context_length: number | null;
     published_facts_revision: string;
     published_facts_checked_on: string;
     published_evidence_refs: string[];
