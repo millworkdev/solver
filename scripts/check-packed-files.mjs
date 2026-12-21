@@ -43,6 +43,11 @@ if (JSON.stringify(manifest.exports?.["./provider"]) !== JSON.stringify({ types:
   || JSON.stringify(manifest.dependencies) !== JSON.stringify({ ajv: "^8.20.0" })) {
   failures.push("provider export, validator imports or reviewed runtime dependency drifted");
 }
+// The default-off member managed-access client has exactly one entry point.
+if (JSON.stringify(manifest.exports?.["./managed-preview"]) !== JSON.stringify({ types: "./dist/managedAccessPreview.d.ts", import: "./dist/managedAccessPreview.js" })
+  || JSON.stringify(Object.keys(manifest.exports ?? {})) !== JSON.stringify([".", "./provider", "./managed-preview"])) {
+  failures.push(`package exports drifted from the default, provider and managed-preview entries: ${JSON.stringify(manifest.exports)}`);
+}
 if (manifest.repository?.url !== "git+https://github.com/millworkdev/solver.git") {
   failures.push(`manifest repository does not name this exact public repository: ${manifest.repository?.url}`);
 }

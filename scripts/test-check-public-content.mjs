@@ -121,6 +121,21 @@ test("an exact absolute host path is allowed; a repository-relative lookalike is
   );
 });
 
+test("the pinned member-key regex literal passes only in its own file and literal context", () => {
+  const guard = "if (/solverapi_member_/i.test(key)) throw new Error(\"Use the member key only as a credential.\");";
+  assert.deepEqual(scanTextContent("dist/managedAccessPreview.js", guard, existsNever), []);
+  assert.deepEqual(scanTextContent("dist/managedAccessPreview.js", "|| /[\\u0000-\\u001f]|solverapi_member_/i.test(input.model_id)", existsNever), []);
+  // Another literal around the same text is not one of the pinned literals.
+  onlyFailure(scanTextContent("dist/managedAccessPreview.js", "|| /other|solverapi_member_/i.test(input.model_id)", existsNever), "nonpublic-reference");
+  // The same literal in any other shipped file is still a path-shaped reference.
+  onlyFailure(scanTextContent("dist/cli.js", guard, existsNever), "nonpublic-reference");
+  // Without the opening slash or the call it is not that literal.
+  onlyFailure(scanTextContent("dist/managedAccessPreview.js", "see solverapi_member_/i.test(key)", existsNever), "nonpublic-reference");
+  onlyFailure(scanTextContent("dist/managedAccessPreview.js", "/solverapi_member_/i.test", existsNever), "nonpublic-reference");
+  // A different flag lookalike in that file still fails.
+  onlyFailure(scanTextContent("dist/managedAccessPreview.js", "if (/plan_digest/i.test(detail)) return;", existsNever), "nonpublic-reference");
+});
+
 test("legacy BYOK wording fails closed", () => {
   onlyFailure(scanTextContent("dist/example.js", "the BYOK binding", existsAlways), "legacy-byok-wording");
 });

@@ -28,7 +28,7 @@ export declare class BillingClient {
     prepareDispute(folder: BillingFolder, value: unknown): Promise<{
         state: "prepared";
         draft: import("./billingContract.js").BillingDisputeDraft;
-        filing_deadline: string;
+        filing_deadline: string | null;
         next_actor: "provider";
         next_action: "review_and_file";
     }>;

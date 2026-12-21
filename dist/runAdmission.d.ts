@@ -11,6 +11,16 @@ export declare class TestedByokPrecheckError extends Error {
     readonly code: TestedByokPrecheckCode;
     constructor(code: TestedByokPrecheckCode, message: string);
 }
+export declare const MANAGED_POOL_QUOTE_REQUIRED = "managed_pool_quote_required";
+export declare function managedPoolQuoteRequiredDocument(): {
+    state: string;
+    refusal_code: string;
+    detail: string;
+    next_action: {
+        type: string;
+        detail: string;
+    };
+};
 export declare function testedByokPrecheckDocument(error: TestedByokPrecheckError): {
     state: string;
     refusal_code: "price_changed" | "insufficient_credit" | "payment_unavailable" | "billing_unavailable" | "quote_unavailable";
@@ -40,6 +50,11 @@ export declare function testedByokRunConsent(request: ExecutionRequest, deployme
 export declare function inventoryRunConsent(request: ExecutionRequest, authority: ByokAuthorityWire, quote: ByokQuoteWire): ByokInventoryApproval;
 /** A partial cost is not a settled invoice. Unknown exposure keeps the original reservation. */
 export declare function settledReceiptCharge(receipt: unknown): number | null;
+interface ManagedQuoteApprovalBinding {
+    quote_id: string;
+    quote_sha256: string;
+    input_sha256: string;
+}
 export interface RunAdmissionContext {
     account_id: string;
     request: ExecutionRequest;
@@ -47,6 +62,7 @@ export interface RunAdmissionContext {
     provider_id: string;
     access_lane: RunAccessLane;
     platform_fee_usd: number | null;
+    managed_quote?: ManagedQuoteApprovalBinding;
 }
 export interface RunRequestPreview {
     request_hash: string;
@@ -66,6 +82,7 @@ export interface RunRequestPreview {
         price_approval_sha256: string;
     };
     byok_inventory?: ByokInventoryApproval;
+    managed_quote?: ManagedQuoteApprovalBinding;
 }
 export interface StandingRunAuthorization {
     authorization_id: string;
@@ -198,6 +215,7 @@ export declare class RunAdmissionStore {
      */
     settleAcceptedExecution(executionId: string, chargedUsd: number): Promise<boolean>;
     releaseAfterAuthoritativeRefusal(grant: RunAdmissionGrant, reason: string): Promise<void>;
+    releaseClosedManagedIntent(preview: RunRequestPreview, replayKey: string, reason: string): Promise<void>;
     private readHostLedger;
     /**
      * Who says this run may happen. Exactly one answer is possible here: the
