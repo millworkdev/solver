@@ -4,10 +4,11 @@
     "exclude *.map",
     "strip map-reference comment lines from *.js",
     "apply the private export recipe's single-line replacement table in order",
-    "remove the private-only methods, types and CLI commands by exact cuts, each matching exactly once"
+    "remove the fixture-only owner quote methods, types and CLI commands by exact cuts, each matching exactly once",
+    "admit the member managed-access client only in its managed-preview modules, the shared host admission module and the one gated CLI dispatch"
   ],
   "aggregate_digest_formula": "sha256 over the sorted lines '<sha256>  ./<path relative to dist>\\n' of every exported file",
-  "file_count": 149,
+  "file_count": 155,
   "files": [
     {
       "path": "dist/cli.d.ts",
@@ -15,7 +16,7 @@
     },
     {
       "path": "dist/cli.js",
-      "sha256": "d7e74a8a240e23069183c655d086b8d0744d7b4dfb261e36a4355b84bef9e2c6"
+      "sha256": "92604e720f2c6292a7d92f370031888cded345d1b5f6d1ca56d6fcbb8360f172"
     },
     {
       "path": "dist/cliByokSelection.d.ts",
@@ -55,7 +56,7 @@
     },
     {
       "path": "dist/cliGuidance.js",
-      "sha256": "63b8048a6877a1d25c2276c93610912d5746ce553e54f671f73eea7674f20908"
+      "sha256": "ff21d0a1575f4774ca7181d29d8071a144158a871fa975a9a46e32798f75bfc6"
     },
     {
       "path": "dist/cliHelp.d.ts",
@@ -80,6 +81,14 @@
     {
       "path": "dist/cliInventory.js",
       "sha256": "88a325020fe2b416f59c505bafa44d918e5c88e181ea1c2905962864f93dd61d"
+    },
+    {
+      "path": "dist/cliManagedAccessPreview.d.ts",
+      "sha256": "757176336febf2e335beee32c96352fb32ef3be36d712a453a001ebb49015a1d"
+    },
+    {
+      "path": "dist/cliManagedAccessPreview.js",
+      "sha256": "91799e5e6d35814096e95586bbac47f4a16e4f3c74aab3cd99617a94ba85165d"
     },
     {
       "path": "dist/cliOrganizationKeyBootstrap.d.ts",
@@ -230,6 +239,22 @@
       "sha256": "be74f0a7c85ad983de96b376ac1f1790020d09de8b9194f45892d412cf4fcb12"
     },
     {
+      "path": "dist/managedAccessPreview.d.ts",
+      "sha256": "ba5ba63e8ee665b1f0540f588a29b617ac6fc52dc8e977d5cb9e8bf0c718f9c5"
+    },
+    {
+      "path": "dist/managedAccessPreview.js",
+      "sha256": "8978909c4f5a85d19dac5f62a79bb8e4cfb61836eb83af871ca9b70858e01427"
+    },
+    {
+      "path": "dist/managedHostApproval.d.ts",
+      "sha256": "4451c4024c3221a807657d971e797d3130c32f3b72efe96783a1a7505cea7391"
+    },
+    {
+      "path": "dist/managedHostApproval.js",
+      "sha256": "be6e508e1320e62d419b1bcd8d2f2e8ccd2c9526ae1aa6bf769798e48fa637f2"
+    },
+    {
       "path": "dist/modelAddPolicy.d.ts",
       "sha256": "83e1df6de2861e602d5ff9ce847f205810a99b1f1b1fc0a7da3b7026ef420293"
     },
@@ -303,7 +328,7 @@
     },
     {
       "path": "dist/provider/billingClient.d.ts",
-      "sha256": "8c917ba7422086ac0ed2b8aac369f3fa35136e7ce18b95835fd4032682285ffd"
+      "sha256": "ef4f1817463e16334fa542e16f8237e1bd1628535520bc2ecf39ec04bcda8776"
     },
     {
       "path": "dist/provider/billingClient.js",
@@ -311,11 +336,11 @@
     },
     {
       "path": "dist/provider/billingContract.d.ts",
-      "sha256": "977bdbd9d65b97c71623eec2691c1e02f26351c6f44e03f27ccf7c2f69c82c89"
+      "sha256": "19444c85ec00f2e03751da33c99b3c5d75775196c07dd57f7a86cc73d2060203"
     },
     {
       "path": "dist/provider/billingContract.js",
-      "sha256": "0cb56422508fbad72b0c5f54c90273816f8dd7e8d9da0310b1897233ccfe3aa5"
+      "sha256": "2af75454f7b014709734a27302399c14d6c044b2f78452c6ac1b941bff3f2d84"
     },
     {
       "path": "dist/provider/billingCorrection.d.ts",
@@ -527,11 +552,11 @@
     },
     {
       "path": "dist/runAdmission.d.ts",
-      "sha256": "5fed60ac61899854edf93ccae7e50b884e337c7490e1f0616ab50bb2bc8458ca"
+      "sha256": "1e3df1ef4ad413f40776eacf7d98fd239a55c9a4bd4b81446bbb351e7dc0479f"
     },
     {
       "path": "dist/runAdmission.js",
-      "sha256": "4c170c7733ff612aa54f995f2704641cc8ec88caa3e64d077fedc6c7ce82d77a"
+      "sha256": "853ab97b1164b7ae076eff295e821e34011ee3267e408ea6b2edff76a6962c35"
     },
     {
       "path": "dist/runAuthorizationBoundary.d.ts",
@@ -606,5 +631,5 @@
       "sha256": "eba4a7197006215a72303b4b19f092eafd7ce09abd5394801c37ea6093b76f4c"
     }
   ],
-  "aggregate_sha256": "6f65c8402f7cb53dbbc7b1253310e14ae278e8766e17821551c07aad7793a774"
+  "aggregate_sha256": "4902a977f7d2d22b05b8c4d44b9989f3d3e553e51ac8d55c3cd8b8cef7da5905"
 }

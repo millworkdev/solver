@@ -1,6 +1,6 @@
 {
   "name": "@millwork/solver",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "description": "Millwork Solver TypeScript SDK -- typed client, idempotency, retries, and execution event polling.",
   "license": "Apache-2.0",
   "repository": {
@@ -24,6 +24,10 @@
     "./provider": {
       "types": "./dist/provider/index.d.ts",
       "import": "./dist/provider/index.js"
+    },
+    "./managed-preview": {
+      "types": "./dist/managedAccessPreview.d.ts",
+      "import": "./dist/managedAccessPreview.js"
     }
   },
   "files": [

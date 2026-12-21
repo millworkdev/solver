@@ -102,6 +102,25 @@ const allowedHostPaths = [
   "/etc/millwork/run-authorization-boundary.json",
 ];
 
+// Exact regular-expression literals in shipped code whose closing slash, flag
+// and method call read like a path. Each is pinned to the one file that ships
+// it and to its whole enclosing literal, from the opening slash to the call's
+// parenthesis. The same text in any other file or literal, or any other flag
+// lookalike, still fails; nothing is exempted on a suffix.
+const memberKeyGuard = "solverapi_member_/i.test";
+const allowedCodeLiterals = [
+  // The member-key guards of the default-off managed-access client.
+  { path: "dist/managedAccessPreview.js", reference: memberKeyGuard,
+    literals: [`/${memberKeyGuard}(`, `/[\\u0000-\\u001f]|${memberKeyGuard}(`] },
+];
+function isAllowedCodeLiteral(path, text, reference, index) {
+  return allowedCodeLiterals.some((allowed) => allowed.path === path && allowed.reference === reference
+    && allowed.literals.some((literal) => {
+      const offset = literal.indexOf(reference);
+      return index >= offset && text.startsWith(literal, index - offset);
+    }));
+}
+
 
 export function scanTextContent(path, raw, { fileExists = defaultFileExists } = {}) {
   const failures = [];
@@ -129,6 +148,7 @@ export function scanTextContent(path, raw, { fileExists = defaultFileExists } = 
     const reference = match[0];
     // Only when the match is the tail of one of those exact absolute paths.
     if (allowedHostPaths.some((hostPath) => hostPath === `/${reference}` && text[match.index - 1] === "/")) continue;
+    if (isAllowedCodeLiteral(path, text, reference, match.index)) continue;
     if (!fileExists(path, reference)) {
       failures.push(`${path}: reference to a file that is not public here (nonpublic-reference): ${reference}`);
     }

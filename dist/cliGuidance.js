@@ -7,11 +7,11 @@ export const KEY_GUIDANCE = `No Millwork organization API key is available. In C
 /** Support output is not a dump of request bodies, headers, or private URLs. */
 export function safeErrorText(value) {
     let text = terminalText(value);
-    for (const secret of [process.env.SOLVERAPI_API_KEY]) {
+    for (const secret of [process.env.SOLVERAPI_API_KEY, process.env.SOLVERAPI_MANAGED_MEMBER_KEY]) {
         if (secret)
             text = text.split(secret).join("[redacted]");
     }
-    return text.replace(/(?:sk-[\w-]+|solverapi_(?:live|test)_[\w-]+|Bearer\s+\S+)/gi, "[redacted]")
+    return text.replace(/(?:sk-[\w-]+|solverapi_(?:live|test|member)_[\w-]+|Bearer\s+\S+)/gi, "[redacted]")
         .replace(/https?:\/\/[^\s"<>]+/gi, (url) => {
         try {
             const parsed = new URL(url);

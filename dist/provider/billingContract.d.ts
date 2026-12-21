@@ -193,7 +193,7 @@ export declare function parseBillingDisputeDraft(value: unknown): BillingDispute
 export declare function parseBillingDisputePreparation(value: unknown, original: BillingDisputeDraft): {
     state: "prepared";
     draft: BillingDisputeDraft;
-    filing_deadline: string;
+    filing_deadline: string | null;
     next_actor: "provider";
     next_action: "review_and_file";
 };

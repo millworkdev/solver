@@ -7,7 +7,7 @@ import { Solver } from "./client.js";
 import { DEFAULT_API_BASE_URL, resolveDiscoveryCommand, safeBaseUrl } from "./cliDiscovery.js";
 import { cliApiError, safeErrorText } from "./cliGuidance.js";
 import { SolverApiError, SolverApiNetworkError } from "./errors.js";
-import { createRunReplayKey, hostOneRunApprovalRequest, readHostOneRunApproval, previewRunRequest, RunAdmissionError, RunAdmissionStore, assertTestedByokFunding, testedByokRunConsent, inventoryRunConsent, settledReceiptCharge, TestedByokPrecheckError, testedByokPrecheckDocument, } from "./runAdmission.js";
+import { createRunReplayKey, hostOneRunApprovalRequest, readHostOneRunApproval, previewRunRequest, RunAdmissionError, RunAdmissionStore, assertTestedByokFunding, testedByokRunConsent, inventoryRunConsent, settledReceiptCharge, TestedByokPrecheckError, testedByokPrecheckDocument, MANAGED_POOL_QUOTE_REQUIRED, managedPoolQuoteRequiredDocument, } from "./runAdmission.js";
 import { resolveRunAuthorizationBoundary, unsupportedRunBoundaryReport, } from "./runAuthorizationBoundary.js";
 import { claimSetupRecovery, loadSetupRecovery, setupRequestHash, setupRecoveryCommand, SetupRecoveryStorageError } from "./cliSetupRecovery.js";
 import { bootstrapOrganizationKey, bootstrapOrganizationKeyInTerminal, loadStoredOrganizationKey } from "./cliOrganizationKeyBootstrap.js";
@@ -1326,9 +1326,12 @@ const AUTHORITATIVE_NO_ACCEPT_PROBLEMS = new Set([
     "quota_exceeded",
     "insufficient_credit",
     "credit_wallet_frozen",
+    MANAGED_POOL_QUOTE_REQUIRED,
 ]);
 function provesNoExecutionWasAccepted(error) {
-    return AUTHORITATIVE_NO_ACCEPT_PROBLEMS.has(error.type.split("/").at(-1) ?? "");
+    const code = error.type.split("/").at(-1) ?? "";
+    return AUTHORITATIVE_NO_ACCEPT_PROBLEMS.has(code)
+        && (code !== MANAGED_POOL_QUOTE_REQUIRED || error.status === 409);
 }
 function emitRunRecovery(args, grant, preview, error, outputContext = {}) {
     const command = replayCommand(args, grant.replay_key);
@@ -1609,6 +1612,15 @@ async function runExecution(solver, args, outputContext = {}) {
             if (error instanceof SolverApiError && grant.action === "submit"
                 && provesNoExecutionWasAccepted(error)) {
                 await admission.releaseAfterAuthoritativeRefusal(grant, `HTTP ${error.status}: ${error.message}`);
+                if (error.type.split("/").at(-1) === MANAGED_POOL_QUOTE_REQUIRED) {
+                    const refusal = managedPoolQuoteRequiredDocument();
+                    if (interactive)
+                        process.stderr.write(`${refusal.detail}\n${refusal.next_action.detail}\n`);
+                    else
+                        emitJson({ operation: "run", ...outputContext, ...refusal, status: error.status, request_id: safeErrorText(error.instance) });
+                    process.exitCode = 2;
+                    return;
+                }
                 throw error;
             }
             emitRunRecovery(recoveryArgs, grant, preview, error, outputContext);
@@ -1639,6 +1651,11 @@ async function runExecution(solver, args, outputContext = {}) {
         process.exitCode = 1;
 }
 async function main() {
+    if (process.argv[2] === "managed-access") {
+        const { runManagedAccessPreview } = await import("./cliManagedAccessPreview.js");
+        process.exitCode = await runManagedAccessPreview(process.argv.slice(3));
+        return;
+    }
     if (process.argv[2] === "offer") {
         const { runOfferCli } = await import("./provider/supplierCli.js");
         await runOfferCli(process.argv.slice(3));

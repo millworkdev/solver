@@ -205,7 +205,7 @@ export function parseBillingDisputePreparation(value, original) {
     const draft = parseBillingDisputeDraft(packet.draft);
     const deadline = packet.filing_deadline;
     if (packet.state !== "prepared" || packet.next_actor !== "provider" || packet.next_action !== "review_and_file"
-        || !utc(deadline) || canonical(draft) !== canonical(original)) {
+        || (deadline !== null && !utc(deadline)) || canonical(draft) !== canonical(original)) {
         throw new BillingError("invalid_dispute_preparation");
     }
     return { state: "prepared", draft, filing_deadline: deadline, next_actor: "provider", next_action: "review_and_file" };

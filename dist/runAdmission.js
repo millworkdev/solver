@@ -23,6 +23,18 @@ export class TestedByokPrecheckError extends Error {
         this.name = "TestedByokPrecheckError";
     }
 }
+export const MANAGED_POOL_QUOTE_REQUIRED = "managed_pool_quote_required";
+export function managedPoolQuoteRequiredDocument() {
+    return {
+        state: "action_required",
+        refusal_code: MANAGED_POOL_QUOTE_REQUIRED,
+        detail: "This organization requires an exact managed model quote. This submission did not start a run.",
+        next_action: {
+            type: "use_managed_member_key",
+            detail: "If your organization has granted you managed model access, use your own member key to get an exact quote and submit through managed model access.",
+        },
+    };
+}
 export function testedByokPrecheckDocument(error) {
     const billing = error.code === "insufficient_credit" || error.code === "billing_unavailable"
         || error.code === "payment_unavailable";
@@ -186,6 +198,7 @@ export function previewRunRequest(context) {
         ...(context.request.review_composer ? { review_composer: context.request.review_composer } : {}),
         ...(context.request.tested_byok ? { tested_byok: { ...context.request.tested_byok } } : {}),
         ...(context.request.byok_inventory ? { byok_inventory: JSON.parse(stableJson(context.request.byok_inventory)) } : {}),
+        ...(context.managed_quote ? { managed_quote: { ...context.managed_quote } } : {}),
         policy: context.request.policy,
         model_budget_usd: context.request.policy.budget.max_cost_usd,
         platform_fee_usd: context.platform_fee_usd,
@@ -778,6 +791,21 @@ export class RunAdmissionStore {
             }
             reservation.state = "released";
             reservation.release_reason = reason;
+        });
+    }
+    async releaseClosedManagedIntent(preview, replayKey, reason) {
+        if (!preview.managed_quote)
+            throw new Error("An exact managed quote is required to release its closed intent.");
+        await withRecoveryJournal(this.journalFile, this.now, journal => {
+            const reservation = Object.hasOwn(journal.reservations, replayKey) ? journal.reservations[replayKey] : undefined;
+            if (!reservation || reservation.state === "released")
+                return;
+            if (reservation.request_hash !== preview.request_hash || reservation.state !== "reserved" || reservation.execution_id !== null) {
+                throw new RunAdmissionError("admission_storage_unavailable", "A closed managed intent cannot release a different or accepted reservation.");
+            }
+            reservation.state = "released";
+            reservation.release_reason = reason;
+            reservation.updated_at = this.now().toISOString();
         });
     }
     async readHostLedger() {
