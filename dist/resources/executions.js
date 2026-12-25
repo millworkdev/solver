@@ -15,6 +15,7 @@ export class ExecutionsResource {
             path: "executions",
             body: input,
             idempotencyKey: opts.idempotencyKey,
+            customerAction: input.byok_inventory ? true : undefined,
         });
     }
     async get(executionId) {

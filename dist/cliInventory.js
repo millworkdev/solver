@@ -171,7 +171,10 @@ export async function runInventoryCommand(command, solver) {
             const original = planInput(await inputDocument(command.inputPath));
             const plan = await solver.modelInventory.plan(original);
             data = plan;
-            confirmation = plan.plan_token && plan.plan_digest ? { plan_token: plan.plan_token,
+            const action = plan.customer_action;
+            const canConfirm = !action || action.state === "available"
+                && action.code === (original.purpose === "add" ? "add_arm" : "review_task");
+            confirmation = canConfirm && plan.plan_token && plan.plan_digest ? { plan_token: plan.plan_token,
                 plan_digest: plan.plan_digest, original_inputs: original } : null;
             break;
         }

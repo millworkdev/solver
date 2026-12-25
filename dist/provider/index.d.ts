@@ -54,9 +54,9 @@ export interface ProviderRouteExposure {
     degraded: boolean;
     label: "In manifest" | "Catalog visible" | "Canary only" | "Admission open" | "Exposure unobserved";
 }
-export type ProviderApplicationStatus = "submitted" | "approved" | "rejected";
+export type ProviderApplicationStatus = "submitted" | "approved" | "rejected" | "corrections_requested";
 export type ProviderRouteState = "validated" | "nonconformant" | "live_verified" | "quarantined" | "eligible_for_decision" | "route_approved" | "byok_listed" | "deprecated" | "retired";
-export type ProviderRouteLifecycleReason = "absent_from_feed" | "not_ready" | "claim_expired" | "t2_expired" | "domain_expired" | "drift";
+export type ProviderRouteLifecycleReason = "absent_from_feed" | "not_ready" | "claim_expired" | "t2_expired" | "domain_expired" | "drift" | "provider_admission_ended";
 export type ProviderRouteSuspension = {
     by: "operator";
     reason: "operator_suspended";
@@ -78,7 +78,42 @@ export interface ProviderLifecycleOutcome {
     suspended_routes: number;
     restored_routes: number;
 }
+export interface ProviderReviewView {
+    application_id: string;
+    episode_id: string | null;
+    decision_id: string | null;
+    profile_revision: number;
+    subject_sha256: string;
+    status: ProviderApplicationStatus;
+    next_action: string | null;
+    correction: null | {
+        correction_id: string;
+        version: number;
+        profile_revision: number;
+        published_at: string;
+        feedback: {
+            summary: string;
+            instructions: {
+                field: 'brand' | 'domain' | 'support_url' | 'privacy_url';
+                text: string;
+            }[];
+        };
+    };
+    draft: null | {
+        draft_id: string;
+        version: number;
+        profile: ProviderProfile;
+    };
+    history: {
+        event_id: string;
+        kind: string;
+        profile_revision: number;
+        recorded_at: string;
+        legacy_snapshot: boolean;
+    }[];
+}
 export interface ProviderProfileView {
+    review?: ProviderReviewView;
     tenant_id: string;
     profile: ProviderProfile;
     profile_revision: number;
@@ -242,6 +277,7 @@ export interface ProviderWorkspaceRoute {
     next: ProviderNextStep;
 }
 export interface ProviderWorkspaceView {
+    review?: ProviderReviewView;
     feed_etag: string;
     tenant_id: string;
     listed: false;
@@ -394,11 +430,7 @@ export declare class ProviderClient {
     }, ifMatch: string, approvalId: string): Promise<ProviderWithdrawal>;
     profile(): Promise<ProviderProfileView>;
     validationContext(): Promise<ProviderIssuedValidationContext>;
-    updateProfile(profile: ProviderProfile, profileRevision: number): Promise<{
-        profile_revision: number;
-        status: "submitted";
-        listed: false;
-    }>;
+    updateProfile(_profile: ProviderProfile, _profileRevision: number): Promise<never>;
     domainChallenge(): Promise<{
         challenge_id: string;
         domain: string;
@@ -417,7 +449,7 @@ export declare class ProviderClient {
         feed_url: string;
         enabled?: boolean;
         pull_interval_seconds?: number;
-    }, approvalId?: string): Promise<ProviderFeedSource>;
+    }, approvalId?: string, ifMatch?: string): Promise<ProviderFeedSource>;
     refreshFeed(ifMatch: string, dryRun?: boolean): Promise<ProviderPullReport>;
     feedPulls(): Promise<{
         pulls: ProviderPullHistoryEntry[];

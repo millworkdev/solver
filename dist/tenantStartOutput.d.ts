@@ -21,7 +21,7 @@ export declare function tenantStartVerificationOnward(application: TenantTemplat
 export declare function tenantStartIsInteractive(args: string[], stdinTTY: boolean, stdoutTTY: boolean): boolean;
 export declare function planCostSummary(plan: TenantTemplatePlan): string;
 /** Agents hand over a safe application ID; never copy approval URLs to chat. */
-export declare function providerConsentAction(sourceId: unknown, authScheme?: unknown): {
+export declare function providerConsentAction(sourceId: unknown, authScheme?: unknown, replacementName?: string): {
     type: string;
     detail: string;
     provider_access_url?: undefined;

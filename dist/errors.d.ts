@@ -1,3 +1,26 @@
+/** Known values aid discovery; future server codes remain available to callers. */
+type ByokBlockerCode = "access_unverified" | "binding_revoked" | "binding_rotated" | "identity_unbound" | "policy_disabled" | "authority_expired" | "price_incomplete" | "spend_bound_missing" | "capability_unverified" | "model_details_unverified" | "data_policy_unknown" | "task_unsupported" | "source_unavailable" | "profile_status_unverified" | "evidence_expired" | "snapshot_changed" | "plan_changed" | "consent_missing" | "quote_expired" | "invocation_access_unverified" | "source_profile_unproven" | "version_incompatible" | "unknown_paid" | "usage_unreliable" | "bound_exceeded" | (string & {});
+interface ByokBlocker {
+    code: ByokBlockerCode;
+    actor: string;
+    action: string;
+    message: string;
+    evidence_refs: string[];
+}
+/** Customer-facing projection, negotiated independently of legacy diagnostics. */
+interface ByokCustomerAction {
+    state: "listed_only" | "temporary" | "account_action" | "unset" | "excluded" | "available" | (string & {});
+    code: string;
+    actor: string;
+    remedy: string;
+    settings_path: string | null;
+    contributing_causes: Array<ByokBlocker | {
+        code: string;
+    }>;
+    access_source: string | null;
+    arrived_at: string | null;
+    revision: string | null;
+}
 /**
  * Wire shape of an RFC-7807 Problem response, per the public API contract
  * Sec8 and the backend problem response's ProblemResponseBody on the backend.
@@ -14,7 +37,8 @@ export interface ProblemBody {
     instance: string;
     errors?: FieldError[];
     retry_after_s?: number;
-    reason?: "agreement_terminated" | "agreement_recovery_required" | "price_changed";
+    reason?: "agreement_terminated" | "agreement_recovery_required" | "price_changed" | "named_verifier_result_grant_required";
+    customer_action?: ByokCustomerAction;
     /** Additive server recovery fields, including future codes, remain available. */
     [extension: string]: unknown;
 }

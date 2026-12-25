@@ -16,7 +16,8 @@ export class SourceCredentialHandoffsResource {
         return this.http.request({
             method: "POST",
             path: "source-credential-handoffs",
-            body: { source_id: input.sourceId, auth_scheme: input.authScheme },
+            body: { source_id: input.sourceId, auth_scheme: input.authScheme,
+                ...(input.replaceConnectionId ? { replace_connection_id: input.replaceConnectionId } : {}) },
             idempotencyKey: options.idempotencyKey,
         });
     }

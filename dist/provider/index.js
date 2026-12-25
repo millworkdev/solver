@@ -121,8 +121,8 @@ export class ProviderClient {
     }
     profile() { return this.request({ method: "GET", path: "providers/profile" }); }
     validationContext() { return this.request({ method: "GET", path: "providers/validation-context" }); }
-    updateProfile(profile, profileRevision) {
-        return this.request({ method: "PATCH", path: "providers/profile", body: { profile, profile_revision: profileRevision } });
+    updateProfile(_profile, _profileRevision) {
+        return Promise.reject(new Error('Profile revision requires a signed-in human with settings management. Review corrections in Provider workspace.'));
     }
     domainChallenge() {
         return this.request({ method: "POST", path: "providers/domain-challenges", body: {} });
@@ -136,8 +136,10 @@ export class ProviderClient {
         return this.request({ method: "POST", path: "providers/feeds", body: feed, ifMatch, machineApprovalId: approvalId }, true);
     }
     feedSource() { return this.request({ method: "GET", path: "providers/feed-source" }); }
-    configureFeedSource(body, approvalId) {
-        return this.request({ method: "PUT", path: "providers/feed-source", body, machineApprovalId: approvalId }, true);
+    configureFeedSource(body, approvalId, ifMatch) {
+        if (ifMatch !== undefined)
+            requireFeedEtag(ifMatch);
+        return this.request({ method: "PUT", path: "providers/feed-source", body, ifMatch, machineApprovalId: approvalId }, true);
     }
     refreshFeed(ifMatch, dryRun = false) {
         if (!/^"provider-feed-v1:[0-9]+:[0-9]+"$/.test(ifMatch))

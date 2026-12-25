@@ -32,7 +32,7 @@ export class ModelInventoryResource {
     /** Return the full server snapshot/count metadata; do not derive totals from this page. */
     async list(filter = {}) {
         return this.http.request({
-            method: "GET", path: "model-inventory", query: inventoryQuery(filter),
+            method: "GET", path: "model-inventory", query: inventoryQuery(filter), customerAction: true,
         });
     }
     async facets(filter = {}) {
@@ -44,6 +44,7 @@ export class ModelInventoryResource {
         return this.http.request({
             method: "GET",
             path: `model-inventory/${encodeURIComponent(itemId)}`,
+            customerAction: true,
         });
     }
     /** Refresh metadata only; this starts no inference, authorization or arm registration. */
@@ -64,6 +65,7 @@ export class ModelInventoryResource {
             method: "POST",
             path: "model-inventory/plan",
             body: input,
+            customerAction: true,
         });
     }
     /** Retry an uncertain issuance with the same original inputs and caller key. */
@@ -74,6 +76,7 @@ export class ModelInventoryResource {
             path: "model-route-authorities",
             body: input,
             idempotencyKey: options.idempotencyKey,
+            customerAction: true,
         });
     }
     async authority(authorityId) {
@@ -84,13 +87,13 @@ export class ModelInventoryResource {
     /** Reconcile the original principal's operation after an uncertain issuance, even after its deadline. */
     async authorizationOperation(operationKey) {
         return this.http.request({
-            method: "GET", path: `model-route-authorities/operations/${encodeURIComponent(operationKey)}`,
+            method: "GET", path: `model-route-authorities/operations/${encodeURIComponent(operationKey)}`, customerAction: true,
         });
     }
     /** An execute-plan quote does not grant host approval or submit an execution. */
     async quote(input) {
         return this.http.request({
-            method: "POST", path: "model-inventory/quote", body: input,
+            method: "POST", path: "model-inventory/quote", body: input, customerAction: true,
         });
     }
     /** Metadata/price planning only. Exact selected IDs and original snapshot remain caller-owned. */

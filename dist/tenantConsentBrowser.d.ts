@@ -27,6 +27,7 @@ export declare function presentProviderConsent(input: {
     authScheme?: unknown;
     url: string;
     expiresAt: string;
+    replacementName?: string;
 }, options: ConsentPresenterOptions): Promise<void>;
 /** Presentation only: the existing application/resume API owns all progress. */
 export declare function createConsentPresenter(options: ConsentPresenterOptions): {

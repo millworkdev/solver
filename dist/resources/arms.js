@@ -13,6 +13,7 @@ export class ArmsResource {
             path: "arms",
             body: input,
             idempotencyKey: opts?.idempotencyKey,
+            customerAction: input.kind === "model" && input.route_authority_id ? true : undefined,
         });
     }
     async list(filter) {
