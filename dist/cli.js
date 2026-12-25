@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
+import { readFile } from "node:fs/promises";
 import { Writable } from "node:stream";
 import { stdin as input, stdout as output } from "node:process";
 import { Solver } from "./client.js";
 import { DEFAULT_API_BASE_URL, resolveDiscoveryCommand, safeBaseUrl } from "./cliDiscovery.js";
 import { cliApiError, safeErrorText } from "./cliGuidance.js";
 import { SolverApiError, SolverApiNetworkError } from "./errors.js";
-import { createRunReplayKey, hostOneRunApprovalRequest, readHostOneRunApproval, previewRunRequest, RunAdmissionError, RunAdmissionStore, assertTestedByokFunding, testedByokRunConsent, inventoryRunConsent, settledReceiptCharge, TestedByokPrecheckError, testedByokPrecheckDocument, MANAGED_POOL_QUOTE_REQUIRED, managedPoolQuoteRequiredDocument, } from "./runAdmission.js";
+import { createRunReplayKey, hostOneRunApprovalRequest, readHostOneRunApproval, previewRunRequest, RunAdmissionError, RunAdmissionStore, assertTestedByokFunding, testedByokRunConsent, namedVerifierQuoteInput, checkedNamedVerifierQuote, requireCurrentNamedVerifierApproval, inventoryRunConsent, settledReceiptCharge, TestedByokPrecheckError, testedByokPrecheckDocument, MANAGED_POOL_QUOTE_REQUIRED, managedPoolQuoteRequiredDocument, } from "./runAdmission.js";
 import { resolveRunAuthorizationBoundary, unsupportedRunBoundaryReport, } from "./runAuthorizationBoundary.js";
 import { claimSetupRecovery, loadSetupRecovery, setupRequestHash, setupRecoveryCommand, SetupRecoveryStorageError } from "./cliSetupRecovery.js";
 import { bootstrapOrganizationKey, bootstrapOrganizationKeyInTerminal, loadStoredOrganizationKey } from "./cliOrganizationKeyBootstrap.js";
@@ -1271,23 +1272,35 @@ function replayCommand(args, replayKey) {
 async function waitForExecution(solver, execution, maxRuntimeS) {
     const deadline = Date.now() + (maxRuntimeS + 30) * 1_000;
     let current = execution;
-    while (!TERMINAL_EXECUTION_STATES.has(current.status) && Date.now() < deadline) {
+    while (!current.provider_key_recovery && !TERMINAL_EXECUTION_STATES.has(current.status) && Date.now() < deadline) {
         if (interactive)
             process.stderr.write(`Execution ${terminalText(current.execution_id)} — ${terminalText(current.status)}\n`);
         await sleep(1_000);
         current = await solver.executions.get(execution.execution_id);
     }
-    if (!TERMINAL_EXECUTION_STATES.has(current.status)) {
+    if (!current.provider_key_recovery && !TERMINAL_EXECUTION_STATES.has(current.status)) {
         throw new Error(`Execution ${execution.execution_id} did not reach a terminal state before the local wait bound.`);
     }
     return current;
+}
+function printProviderKeyWait(execution) {
+    const recovery = execution.provider_key_recovery;
+    if (!recovery)
+        return;
+    const action = recovery.next_action === "replace_provider_key"
+        ? "Open the dashboard to replace the provider key, or ask your organization owner."
+        : "Open the run in the dashboard to review the updated price.";
+    process.stdout.write(`Execution ${terminalText(execution.execution_id)} is paused until ${terminalText(recovery.expires_at)}.\n${action}\n`);
 }
 async function inspectExecution(solver, executionId, json) {
     const execution = await solver.executions.get(executionId);
     const terminal = TERMINAL_EXECUTION_STATES.has(execution.status);
     const result = execution.status === "completed" ? await solver.executions.result(executionId) : null;
     const receipt = terminal ? await solver.receipts.get(executionId) : null;
-    if (!json && interactive) {
+    if (!json && interactive && execution.provider_key_recovery) {
+        printProviderKeyWait(execution);
+    }
+    else if (!json && interactive) {
         process.stdout.write(`${result ? `${terminalText(result.final_text, true)}\n` : ""}Execution ${terminalText(executionId)} — ${terminalText(execution.status)}\n${receipt ? `Receipt ${terminalText(executionId)}\n${[...receiptCostLines(receipt), ...runResultLines(receipt)].map(line => `${terminalText(line)}\n`).join("")}` : "Receipt pending\n"}`);
     }
     else {
@@ -1636,21 +1649,140 @@ async function runExecution(solver, args, outputContext = {}) {
         return;
     }
     const result = current.status === "completed" ? await solver.executions.result(current.execution_id) : null;
-    const receipt = await solver.receipts.get(current.execution_id);
-    const settledCharge = settledReceiptCharge(receipt);
-    if (settledCharge !== null)
-        await admission.settle(grant, settledCharge);
-    if (interactive)
+    const receipt = current.provider_key_recovery ? null : await solver.receipts.get(current.execution_id);
+    if (receipt) {
+        const settledCharge = settledReceiptCharge(receipt);
+        if (settledCharge !== null)
+            await admission.settle(grant, settledCharge);
+    }
+    if (interactive && current.provider_key_recovery)
+        printProviderKeyWait(current);
+    else if (interactive && receipt)
         process.stdout.write(`${result ? `${terminalText(result.final_text, true)}\n` : ""}Execution ${terminalText(current.execution_id)} — ${terminalText(current.status)}\nReceipt ${terminalText(current.execution_id)}\n${[...receiptCostLines(receipt), ...runResultLines(receipt)].map((line) => `${terminalText(line)}\n`).join("")}`);
     else
         emitJson({ operation: "run", ...outputContext, request_preview: preview, replay_key: replayKey,
             submission_intent: submissionIntent,
             replay_command: command, authorization: { kind: grant.authorization_kind, authorization_id: grant.authorization_id },
             execution: current, result, receipt });
+    if (TERMINAL_EXECUTION_STATES.has(current.status) && current.status !== "completed")
+        process.exitCode = 1;
+}
+async function runNamedVerifierCli(args) {
+    const isQuote = args[0] === "quote";
+    assertCommandFlags(args, 1, new Set(["--json"]), new Set(isQuote ? ["--request-file", "--replay-key"] : ["--request-file", "--quote-file", "--replay-key"]));
+    const [, ...options] = args;
+    const requestPath = flagValue(options, "--request-file");
+    const quotePath = flagValue(options, "--quote-file");
+    const replayKey = flagValue(options, "--replay-key");
+    if (!requestPath || !replayKey || (!isQuote && !quotePath)) {
+        throw new InspectionUsageError("Use --request-file and --replay-key for a checked run. For submission also pass --quote-file with the original quote.");
+    }
+    const apiKey = process.env.SOLVERAPI_API_KEY;
+    const missing = qualifyMissingCredential({ apiKey });
+    if (missing)
+        emitQualification(missing);
+    const solver = new Solver({ apiKey: apiKey, baseUrl: process.env.SOLVERAPI_BASE_URL ?? DEFAULT_API_BASE_URL });
+    const request = JSON.parse(await readFile(requestPath, "utf8"));
+    const quoteInput = namedVerifierQuoteInput(request, replayKey);
+    if (Object.hasOwn(request, "tested_byok"))
+        throw new InspectionUsageError("The request file holds the original task. Keep the quote in its own file.");
+    if (isQuote) {
+        const quote = await solver.modelCatalog.quote(quoteInput);
+        checkedNamedVerifierQuote(request, quote);
+        emitJson({ ...quote });
+        return;
+    }
+    const resolution = await resolveRunAuthorizationBoundary();
+    if (!resolution.supported) {
+        emitJson({ operation: "run", state: "action_required", ...unsupportedRunBoundaryReport(resolution) });
+        process.exitCode = 2;
+        return;
+    }
+    const originalQuote = JSON.parse(await readFile(quotePath, "utf8"));
+    const originalApproval = {
+        model_deployment_id: originalQuote.model_deployment_id,
+        provider_usage_budget_usd: originalQuote.provider_usage_budget_usd,
+        price_approval_sha256: originalQuote.price_approval_sha256,
+        approval_token: originalQuote.approval_token,
+    };
+    if (!originalApproval.approval_token)
+        throw new InspectionUsageError("The quote file must contain the original signed approval_token.");
+    const executionRequest = { ...quoteInput.request, tested_byok: originalApproval };
+    const [account, currentQuote] = await Promise.all([solver.account.get(), solver.modelCatalog.quote(quoteInput)]);
+    const platformFee = checkedNamedVerifierQuote(executionRequest, currentQuote);
+    const { boundary } = resolution;
+    const admission = new RunAdmissionStore({ boundary });
+    const context = { account_id: account.tenant_id, request: executionRequest,
+        arm_id: quoteInput.request.routing.required_arm_id, provider_id: currentQuote.identity.source_id,
+        access_lane: "byok", platform_fee_usd: platformFee };
+    const recovered = await admission.recoverAccepted({ context, replayKey, recoverUncertain: true });
+    const preview = recovered?.preview ?? previewRunRequest(context);
+    let grant = recovered?.grant;
+    if (!grant) {
+        requireCurrentNamedVerifierApproval(originalApproval);
+        const approval = await readHostOneRunApproval(boundary, preview, replayKey);
+        if (!approval) {
+            emitJson({ operation: "run", state: "action_required", refusal_code: "host_approval_required",
+                request_preview: preview, quote: currentQuote, replay_key: replayKey,
+                host_approval: hostOneRunApprovalRequest(boundary, preview, replayKey), replay_command: replayCommand(args, replayKey) });
+            process.exitCode = 2;
+            return;
+        }
+        grant = await admission.admit({ preview, replayKey, oneRunApproval: approval,
+            beforeNewReservation: () => requireCurrentNamedVerifierApproval(originalApproval) });
+    }
+    let execution;
+    try {
+        if (grant.action === "inspect" && grant.execution_id) {
+            execution = await solver.executions.get(grant.execution_id);
+        }
+        else {
+            execution = await solver.executions.create(executionRequest, { idempotencyKey: replayKey });
+            await admission.markAccepted(grant, execution.execution_id);
+        }
+    }
+    catch (error) {
+        if (error instanceof SolverApiError && grant.action === "submit" && provesNoExecutionWasAccepted(error)) {
+            await admission.releaseAfterAuthoritativeRefusal(grant, `HTTP ${error.status}: ${error.message}`);
+            throw error;
+        }
+        emitRunRecovery(args, grant, preview, error, {});
+        return;
+    }
+    const current = await waitForExecution(solver, execution, quoteInput.request.policy.budget.max_runtime_s);
+    if (current.provider_key_recovery) {
+        if (interactive)
+            printProviderKeyWait(current);
+        else
+            emitJson({ operation: "run", replay_key: replayKey, execution: current, result: null, receipt: null });
+        return;
+    }
+    const receipt = await solver.receipts.get(current.execution_id);
+    const settledCharge = settledReceiptCharge(receipt);
+    if (settledCharge !== null)
+        await admission.settle(grant, settledCharge);
+    let result = null;
+    let resultNote;
+    if (current.status === "completed") {
+        try {
+            result = await solver.executions.result(current.execution_id);
+        }
+        catch (error) {
+            if (!(error instanceof SolverApiError) || error.status !== 403 || error.reason !== "named_verifier_result_grant_required") {
+                throw error;
+            }
+            resultNote = "Create a member key with answer access to read answers from future runs.";
+        }
+    }
+    emitJson({ operation: "run", replay_key: replayKey, execution: current, result, receipt,
+        ...(resultNote ? { result_note: resultNote } : {}) });
     if (current.status !== "completed")
         process.exitCode = 1;
 }
 async function main() {
+    if ((cliArgs[0] === "quote" || cliArgs[0] === "run") && (hasFlag(cliArgs, "--request-file") || hasFlag(cliArgs, "--quote-file"))) {
+        return runNamedVerifierCli(cliArgs);
+    }
     if (process.argv[2] === "managed-access") {
         const { runManagedAccessPreview } = await import("./cliManagedAccessPreview.js");
         process.exitCode = await runManagedAccessPreview(process.argv.slice(3));

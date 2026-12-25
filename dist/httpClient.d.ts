@@ -18,6 +18,8 @@ export interface RequestOptions {
     query?: Record<string, string | number | undefined>;
     body?: unknown;
     idempotencyKey?: string;
+    /** Negotiate the optional server-owned account route recovery projection. */
+    customerAction?: true;
     /** Caller-owned feed revision; never refreshed or retried automatically. */
     ifMatch?: string;
     /** Reference to server-held, one-use human approval; never client consent. */

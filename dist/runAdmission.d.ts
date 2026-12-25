@@ -1,5 +1,5 @@
 import { type RunAuthorizationBoundary } from "./runAuthorizationBoundary.js";
-import type { DataClass, ExecutionRequest, TestedByokQuote } from "./types.js";
+import type { DataClass, ExecutionRequest, NamedVerifierQuote, NamedVerifierQuoteRequest, TestedByokQuote, TestedByokRunApproval } from "./types.js";
 import type { ByokAuthorityWire, ByokInventoryApproval, ByokQuoteWire } from "./modelInventory.js";
 declare const ONE_RUN_APPROVAL_BRAND: unique symbol;
 declare const ONE_RUN_APPROVAL_SCHEMA = "millwork.one-run-approval/v1";
@@ -46,6 +46,10 @@ export declare function testedByokRunConsent(request: ExecutionRequest, deployme
     provider_usage_budget_usd: number;
     price_approval_sha256: string;
 };
+/** Reprice the original request on the server. Keep its original quote token for exact HTTP replay. */
+export declare function namedVerifierQuoteInput(request: ExecutionRequest, replayKey: string): NamedVerifierQuoteRequest;
+export declare function checkedNamedVerifierQuote(request: ExecutionRequest, quote: NamedVerifierQuote): number;
+export declare function requireCurrentNamedVerifierApproval(approval: TestedByokRunApproval | undefined): void;
 /** Check the original execute plan and quote; this never plans, renews or grants permission. */
 export declare function inventoryRunConsent(request: ExecutionRequest, authority: ByokAuthorityWire, quote: ByokQuoteWire): ByokInventoryApproval;
 /** A partial cost is not a settled invoice. Unknown exposure keeps the original reservation. */
@@ -76,11 +80,7 @@ export interface RunRequestPreview {
     model_budget_usd: number;
     platform_fee_usd: number | null;
     declared_maximum_usd: number | null;
-    tested_byok?: {
-        model_deployment_id: string;
-        provider_usage_budget_usd: number;
-        price_approval_sha256: string;
-    };
+    tested_byok?: TestedByokRunApproval;
     byok_inventory?: ByokInventoryApproval;
     managed_quote?: ManagedQuoteApprovalBinding;
 }

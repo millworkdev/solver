@@ -101,7 +101,8 @@ function assertCustomer(connection, expectedId) {
     }
 }
 function assertHandoff(intent, connection, handoffId) {
-    if ((handoffId && intent.handoff_intent_id !== handoffId) || intent.source_id !== connection.source_id || intent.auth_scheme !== connection.auth_scheme) {
+    if ((handoffId && intent.handoff_intent_id !== handoffId) || intent.source_id !== connection.source_id || intent.auth_scheme !== connection.auth_scheme
+        || intent.replace_connection_id !== undefined && intent.replace_connection_id !== connection.connection_id) {
         throw new Error("The saved browser setup does not match this connection. Nothing was rotated.");
     }
 }
@@ -149,7 +150,7 @@ export async function runProviderLifecycle(solver, input, ui) {
     const summary = safeConnection(connection, deployments, arms);
     const aws = connection.source_id === "aws_bedrock" && connection.auth_scheme === "aws_sts_sigv4";
     const bedrockKey = connection.source_id === "aws_bedrock" && connection.auth_scheme === "api_key";
-    const keyHelp = bedrockKey ? "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html#api-keys-gen-short"
+    const keyHelp = bedrockKey ? "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-generate.html"
         : KEY_HELP[connection.source_id] ?? "https://docs.getmillwork.dev/help/provider-connections";
     const cleanup = aws
         ? "This connection and its saved models are disabled. Millwork has scheduled removal of the saved AWS credentials; removal is not yet confirmed. Calls already running may finish. Disconnecting does not end the session in AWS. No fallback model was selected. Choose another model before your next task if this was your current connection."
@@ -163,8 +164,7 @@ export async function runProviderLifecycle(solver, input, ui) {
         ? `Disconnect ${terminalText(connection.source_id)} connection ${terminalText(connection.connection_id)}? This disables ${summary.deployments.length} deployments and ${summary.saved_models.length} saved models. Already-dispatched calls may finish. No fallback is selected. [y/N] `
         : aws
             ? `Renew AWS access for connection ${terminalText(connection.connection_id)}? Use a fresh temporary session for the same region and inference profile. Millwork checks it before switching. This does not approve a paid run. [y/N] `
-            : bedrockKey ? `Renew Bedrock access for connection ${terminalText(connection.connection_id)}? Generate a short-term Bedrock API key for the same AWS account and region. Millwork lists the account's system profiles and checks the connection's certified model before switching. This does not approve a paid run. [y/N] `
-                : `Replace access for ${terminalText(connection.source_id)} connection ${terminalText(connection.connection_id)}? The replacement must pass the provider check before switching. This does not approve a paid run. [y/N] `));
+            : `Replace the API key for ${terminalText(connection.display_name)}? Millwork checks the key against the saved provider connection before switching. This does not approve a paid run. [y/N] `));
     if (!approved)
         return { state: "action_required", connection: summary,
             next_action: { type: "confirm_connection_change", ...command(["provider", input.kind, connection.connection_id,
@@ -202,14 +202,17 @@ export async function runProviderLifecycle(solver, input, ui) {
     const baseArgs = ["provider", "rotate", connection.connection_id, "--idempotency-key", operationKey, "--yes"];
     // Print the replay key before a mutation so a lost start response is recoverable.
     ui.write(`Continue rotation: ${shellCommand(command(baseArgs).npx_command)}\n`);
+    const start = { sourceId: connection.source_id, authScheme: connection.auth_scheme,
+        ...(connection.auth_scheme === "api_key" ? { replaceConnectionId: connection.connection_id } : {}) };
     let intent = input.handoffId ? await providerRead(solver.sourceCredentialHandoffs.poll(input.handoffId))
-        : await solver.sourceCredentialHandoffs.start({ sourceId: connection.source_id, authScheme: connection.auth_scheme }, { idempotencyKey: `${operationKey}:handoff` });
+        : await solver.sourceCredentialHandoffs.start(start, { idempotencyKey: `${operationKey}:handoff` });
     assertHandoff(intent, connection, input.handoffId);
     if (input.handoffId && intent.state === "pending" && Date.parse(intent.expires_at) > Date.now()) {
         // GET deliberately omits the private URL. Replay only the original start
         // request, then bind its cached URL to the live polled identity and expiry.
         // Never adopt a different handoff or replace live state with a cached state.
-        const recovered = await solver.sourceCredentialHandoffs.start({ sourceId: connection.source_id, authScheme: connection.auth_scheme }, { idempotencyKey: `${operationKey}:handoff` });
+        const recovered = await solver.sourceCredentialHandoffs.start({ sourceId: connection.source_id, authScheme: connection.auth_scheme,
+            ...(intent.replace_connection_id ? { replaceConnectionId: intent.replace_connection_id } : {}) }, { idempotencyKey: `${operationKey}:handoff` });
         assertHandoff(recovered, connection, input.handoffId);
         if (recovered.expires_at !== intent.expires_at) {
             throw new Error("The recovered browser setup has a different expiry. No browser was opened or connection rotated.");
@@ -217,7 +220,9 @@ export async function runProviderLifecycle(solver, input, ui) {
         intent = { ...intent, continue_url: recovered.continue_url };
     }
     const resume = command([...baseArgs, "--handoff-id", intent.handoff_intent_id]);
-    const consentAction = providerConsentAction(connection.source_id, connection.auth_scheme);
+    const consentAction = intent.replace_connection_id
+        ? { type: "private_api_key_entry", detail: `Enter only the new API key for ${terminalText(connection.display_name)} on the private page.`, provider_access_url: keyHelp }
+        : providerConsentAction(connection.source_id, connection.auth_scheme);
     const pending = () => ({ state: "action_required", connection: summary, human_handoff: {
             type: "human_browser_approval_required", action: consentAction.type,
             detail: consentAction.detail, source_id: connection.source_id,
@@ -234,7 +239,8 @@ export async function runProviderLifecycle(solver, input, ui) {
             throw new Error("The provider setup link is invalid. No browser was opened.");
         if (Date.parse(intent.expires_at) > Date.now()) {
             if (ui.interactive || input.openBrowser)
-                await (ui.present ?? (value => presentProviderConsent(value, { interactive: ui.interactive, explicitOpenBrowser: input.openBrowser, noBrowser: input.noBrowser, write: ui.write })))({ sourceId: connection.source_id, authScheme: connection.auth_scheme, url, expiresAt: intent.expires_at });
+                await (ui.present ?? (value => presentProviderConsent(value, { interactive: ui.interactive, explicitOpenBrowser: input.openBrowser, noBrowser: input.noBrowser, write: ui.write })))({ sourceId: connection.source_id, authScheme: connection.auth_scheme, url, expiresAt: intent.expires_at,
+                    ...(intent.replace_connection_id ? { replacementName: connection.display_name } : {}) });
         }
     }
     ui.write(`Continue this same handoff: ${shellCommand(resume.npx_command)}\n`);
@@ -276,25 +282,40 @@ export async function runProviderLifecycle(solver, input, ui) {
         return { state: "action_required", connection: summary,
             detail: aws
                 ? `The browser step ${ended}. The replacement was not installed and your existing AWS access is unchanged. Start a fresh attempt with the command below; retyping the previous one asks about the same dead attempt. If the previous AWS session has expired, renew it before running another task.`
-                : bedrockKey ? `The browser step ${ended}. The replacement was not installed and your existing Bedrock access is unchanged. Generate a short-term Bedrock key in the same AWS account and region, then start a fresh attempt with the command below.`
+                : bedrockKey ? `The browser step ${ended}. The replacement was not installed and your existing Bedrock access is unchanged. Use a valid short- or long-term Bedrock key in the same AWS account and region, then start a fresh attempt with the command below.`
                     : `The browser step ${ended}. The replacement was not installed and your existing access is unchanged. Start a fresh attempt with the command below; retyping the previous one asks about the same dead attempt. A key already revoked at the provider will still need replacing.`,
             next_action: { type: "start_new_rotation", ...command(["provider", "rotate", connection.connection_id,
                     "--idempotency-key", freshKey, "--yes", "--json"]) },
             provider_access_url: keyHelp };
     }
-    // A consumed handoff is not proof of success. Only the exact idempotent rotate response is.
-    const rotated = await solver.sourceConnections.rotate(connection.connection_id, { handoffIntentId: intent.handoff_intent_id }, { idempotencyKey: `${operationKey}:replace` });
+    // A targeted handoff can be consumed only by the verified replacement on
+    // this connection. The legacy setup has no such binding and uses rotate.
+    const rotated = intent.replace_connection_id
+        ? await providerRead(solver.sourceConnections.get(connection.connection_id))
+        : await solver.sourceConnections.rotate(connection.connection_id, { handoffIntentId: intent.handoff_intent_id }, { idempotencyKey: `${operationKey}:replace` });
+    if (intent.replace_connection_id && intent.state !== "consumed")
+        return pending();
     assertCustomer(rotated, connection.connection_id);
     if (rotated.source_id !== connection.source_id || rotated.auth_scheme !== connection.auth_scheme
         || rotated.test_state !== "passed" || rotated.tested_binding_revision !== rotated.binding_revision || rotated.revoked_at) {
         throw new Error("Replacement access was not confirmed. Inspect provider list before retrying; no successful rotation is claimed.");
     }
+    const modelStatus = await readReplacementModelStatus(solver, rotated.connection_id);
     return { state: "rotated", connection: safeConnection(rotated, deployments, arms),
+        ...(modelStatus ? { models: modelStatus } : {}),
         detail: aws
             ? "Your new AWS session passed its check and is now in use. The connection and saved models stay the same. Millwork has scheduled removal of the old saved credentials. The old session expires at AWS at its original expiration time. Review any spending prompt before continuing a run. No paid run or model switch was started."
-            : bedrockKey ? "Your new Bedrock key passed its check and is now in use. The connection, authentication method and saved models stay the same. Millwork uses the replacement for up to 12 hours from submission; AWS can expire it sooner. Millwork has scheduled removal of the old saved key, not revocation at AWS. Review any spending prompt before continuing a run. No paid run or model switch was started."
-                : "Your replacement passed its check and is now in use. The connection and saved models stay the same. Millwork has scheduled removal of the old saved key; revoke it at the provider when ready. Review any new spending prompt before continuing a run. No paid run or model switch was started.",
+            : "Key is working. Millwork verified the replacement for this connection and scheduled removal of the old saved key.",
         provider_access_url: keyHelp, next_action: command(["provider", "list", "--json"]) };
+}
+async function readReplacementModelStatus(solver, connectionId) {
+    const page = await solver.modelInventory?.list({ connection_id: connectionId, include_tested: true,
+        readiness: "ready", limit: 100 }).catch(() => undefined);
+    const tested = page?.catalog_routes?.some(row => row.kind === "tested" && "connection_id" in row.catalog.connection
+        && row.catalog.connection.connection_id === connectionId);
+    const registered = page?.routes.some(row => row.connection_id === connectionId && row.authorization?.state === "authorized"
+        && row.readiness.disposition === "ready" && row.added.arm_ids.length > 0);
+    return tested || registered ? "Ready" : undefined;
 }
 export function providerLifecycleSummary(document) {
     if (document.existing_connections) {
@@ -308,5 +329,5 @@ export function providerLifecycleSummary(document) {
                 : "Disconnected (history only, not usable)\nnone\n")
             + `${document.detail}\n`;
     }
-    return `${String(document.state)}\n${String(document.detail ?? "Review the connection before continuing.")}\n${JSON.stringify(document, null, 2)}\n`;
+    return `${String(document.state)}\n${document.models === "Ready" ? "Your models: Ready\n" : ""}${String(document.detail ?? "Review the connection before continuing.")}\n${JSON.stringify(document, null, 2)}\n`;
 }

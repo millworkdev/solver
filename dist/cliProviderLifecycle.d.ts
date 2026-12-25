@@ -1,6 +1,6 @@
 import type { Solver } from "./client.js";
 import type { Qualification } from "./cliQualification.js";
-type LifecycleClient = Pick<Solver, "modelSourceProfiles" | "sourceConnections" | "sourceCredentialHandoffs" | "modelDeployments" | "arms" | "tenantTemplates" | "account">;
+type LifecycleClient = Pick<Solver, "modelSourceProfiles" | "sourceConnections" | "sourceCredentialHandoffs" | "modelDeployments" | "arms" | "tenantTemplates" | "account"> & Partial<Pick<Solver, "modelInventory">>;
 export type ProviderLifecycleCommand = {
     kind: "list";
 } | {
@@ -21,6 +21,7 @@ interface LifecycleUI {
         authScheme?: unknown;
         url: string;
         expiresAt: string;
+        replacementName?: string;
     }) => Promise<void>;
     sleep?: (milliseconds: number) => Promise<void>;
     maxPolls?: number;

@@ -66,6 +66,8 @@ export class HttpClient {
             headers["content-type"] = "application/json";
         if (opts.idempotencyKey !== undefined)
             headers["idempotency-key"] = opts.idempotencyKey;
+        if (opts.customerAction)
+            headers["x-millwork-customer-action"] = "1";
         if (opts.ifMatch !== undefined)
             headers["if-match"] = opts.ifMatch;
         if (opts.machineApprovalId !== undefined) {

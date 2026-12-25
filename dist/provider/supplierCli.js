@@ -18,7 +18,7 @@ const HELP = `Millwork supplier tools
   millwork supplier profile
   millwork supplier context
   millwork supplier submit --feed <feed.json> --if-match <feed_etag> --yes
-  millwork supplier source --file <source.json> --yes
+  millwork supplier source --file <source.json> --if-match <feed_etag> --yes
   millwork supplier refresh --if-match <feed_etag> [--dry-run] --yes
   millwork supplier pulls
   millwork supplier domain challenge
@@ -138,7 +138,7 @@ export async function runSupplierCli(args) {
             break;
         case "source":
             confirmed();
-            print(await client.configureFeedSource(readJson(flag("--file"))));
+            print(await client.configureFeedSource(readJson(flag("--file")), undefined, flag("--if-match")));
             break;
         case "refresh":
             confirmed();

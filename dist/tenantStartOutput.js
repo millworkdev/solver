@@ -85,7 +85,9 @@ export function planCostSummary(plan) {
         + (paidNow ? "Applying this digest authorizes the listed live proof.\n" : "This step does not authorize a paid model run.\n");
 }
 /** Agents hand over a safe application ID; never copy approval URLs to chat. */
-export function providerConsentAction(sourceId, authScheme) {
+export function providerConsentAction(sourceId, authScheme, replacementName) {
+    if (replacementName)
+        return { type: "private_api_key_entry", detail: `Enter only the new API key for ${terminalText(replacementName)} on the private page.` };
     if (sourceId === "openrouter")
         return { type: "provider_oauth_approval",
             detail: "Sign in to Millwork in your browser, then approve OpenRouter access. No provider key or code to copy." };
@@ -94,7 +96,7 @@ export function providerConsentAction(sourceId, authScheme) {
             ? { type: "temporary_aws_credential_entry",
                 detail: "This connection uses advanced STS authentication. Sign in to Millwork and add temporary AWS credentials, their actual expiration, region and exact inference profile on its secure setup page." }
             : { type: "provider_api_key_entry",
-                detail: "Sign in to Millwork and add your Bedrock API key on its secure setup page. Region is optional and defaults to us-east-1. Millwork lists your available system profiles and matches the certified Bedrock model Millwork offers. Millwork uses the key for up to 12 hours from submission; AWS can expire it sooner. Do not put the key in this terminal or your coding assistant." };
+                detail: "Sign in to Millwork and add your Bedrock API key on its secure setup page. Region is optional and defaults to us-east-1. Millwork lists your available system profiles and matches the certified Bedrock model Millwork offers. Use a valid short- or long-term Bedrock API key. Do not put the key in this terminal or your coding assistant." };
     const native = NATIVE_KEY_ACTIONS[String(sourceId)];
     if (native) {
         return { type: "provider_api_key_entry",

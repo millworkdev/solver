@@ -321,12 +321,15 @@ export interface ReviewComposerDecisionPacket {
  * Echo is the existing platform-proof wire mode: it requires `mode: "echo"`
  * and the API rejects a caller-supplied verifier for that mode.
  */
+export interface TestedByokRunApproval {
+    model_deployment_id: string;
+    provider_usage_budget_usd: number;
+    price_approval_sha256: string;
+    /** Signed request- and member-key-bound quote returned for a checked sandbox run. */
+    approval_token?: string;
+}
 type ModelRunApproval = {
-    tested_byok?: {
-        model_deployment_id: string;
-        provider_usage_budget_usd: number;
-        price_approval_sha256: string;
-    };
+    tested_byok?: TestedByokRunApproval;
     byok_inventory?: never;
 } | {
     tested_byok?: never;
@@ -495,6 +498,12 @@ export interface TenantModelSelection {
     selected_at: string;
     updated_at: string;
 }
+export interface ProviderKeyRecovery {
+    state: "waiting_for_provider_key" | "waiting_for_price_approval";
+    next_action: "replace_provider_key" | "approve_provider_price";
+    connection_id: string;
+    expires_at: string;
+}
 export interface Execution {
     execution_id: string;
     status: LifecycleState;
@@ -510,6 +519,8 @@ export interface Execution {
     };
     created_at: string;
     cancelled_by: string | null;
+    /** The original run is paused until this connection is recovered or the deadline passes. */
+    provider_key_recovery?: ProviderKeyRecovery;
     /** Present only for a Review Composer run after a decision is recorded. */
     decision_packet?: ReviewComposerDecisionPacket | null;
     [extra: string]: unknown;
@@ -586,6 +597,7 @@ export interface ReceiptSlice {
     recorded_check?: ReceiptRecordedCheck;
     acted_on_eval?: ReceiptActedOnEval;
     skipped_candidates?: ReceiptCandidateSkip[];
+    rejected_huggingface_provider?: NonNullable<ModelAttemptProvenance["resolved"]>["huggingface_router"];
     [extra: string]: unknown;
 }
 export interface ReceiptActedOnEval {
@@ -901,6 +913,8 @@ export interface SourceCredentialHandoffIntent {
     consumed_at: string | null;
     created_at: string;
     updated_at: string;
+    /** Present only for replacement of this saved connection through private key entry. */
+    replace_connection_id?: string;
     /** Completed connector binding metadata; pass this exact object when creating the connection. */
     source_scope?: SourceScope;
 }
@@ -936,7 +950,7 @@ export type ModelLifecycle = "preview" | "active" | "deprecated" | "retired";
 /** Present on a deployment-bound model arm only when its route is not plainly available. */
 export interface RouteAvailability {
     status: "suspended" | "expired" | "retired" | "quarantined" | "deprecated";
-    reason: "operator_suspended" | "absent_from_feed" | "not_ready" | "claim_expired" | "t2_expired" | "domain_expired" | "drift" | "provider_deprecated" | "authority_expired" | "authority_revoked" | "inventory_not_ready";
+    reason: "operator_suspended" | "absent_from_feed" | "not_ready" | "claim_expired" | "t2_expired" | "domain_expired" | "drift" | "provider_admission_ended" | "provider_deprecated" | "authority_expired" | "authority_revoked" | "inventory_not_ready";
     since: string | null;
     /** The provider-declared deprecation date; null for every other status. */
     until: string | null;
@@ -1030,6 +1044,17 @@ export interface ModelAttemptProvenance {
         upstream_ref: string;
         source_request_id: string | null;
         attestation: "source_response" | "gateway_response";
+        huggingface_router?: {
+            provider_confirmation: "confirmed" | "unconfirmed" | "mismatch";
+            provider: {
+                value: string;
+                location: "body:provider";
+            } | null;
+            gateway: {
+                value: string;
+                location: "header:x-inference-provider";
+            } | null;
+        };
     } | null;
 }
 export interface TestedByokCommercialTerms {
@@ -1063,6 +1088,30 @@ export interface TestedByokQuote extends TestedByokCommercialTerms {
         eligible_platform_failure_before_any_attempt: "automatically_reversed";
         failure_after_attempt_started: "retained";
     };
+}
+export interface NamedVerifierQuoteRequest {
+    request: {
+        mode: "live";
+        task: {
+            objective: string;
+        };
+        verifier_id: string;
+        routing: {
+            required_arm_id: string;
+        };
+        policy: {
+            data_classes: ["sandbox"];
+            budget: {
+                max_cost_usd: number;
+                max_runtime_s: number;
+            };
+        };
+    };
+    execution_idempotency_key: string;
+}
+export interface NamedVerifierQuote extends TestedByokQuote {
+    approval_token: string;
+    approval_expires_at: string;
 }
 export interface ModelCatalogEntry {
     tested_byok_access?: TestedByokCommercialTerms;

@@ -80,6 +80,9 @@ export function testedByokRunConsent(request, deploymentId, quote) {
         || request.policy.on_eval?.some(action => action !== "gate") || !request.routing?.required_arm_id) {
         throw new TestedByokPrecheckError("quote_unavailable", "A tested customer-owned run requires one exact saved model, the built-in check, and no fallback or repair.");
     }
+    return checkedTestedByokPrice(request.tested_byok, deploymentId, budget, fee, quote);
+}
+function checkedTestedByokPrice(supplied, deploymentId, budget, fee, quote) {
     if (quote?.schema_version !== "tested-byok-quote/v1" || quote.model_deployment_id !== deploymentId
         || !/^[a-f0-9]{64}$/.test(quote.price_approval_sha256) || budget === null || budget <= 0
         || exactMicrousd(quote.provider_usage_budget_usd) !== budget || fee === null || fee < 0
@@ -87,7 +90,6 @@ export function testedByokRunConsent(request, deploymentId, quote) {
         || quote.provider_usage_billed_by !== "provider" || quote.provider_invoice_authoritative !== true) {
         throw new TestedByokPrecheckError("quote_unavailable", "The server did not return a matching tested customer-owned quote. Refresh the selected model and quote.");
     }
-    const supplied = request.tested_byok;
     if (supplied && (supplied.model_deployment_id !== deploymentId
         || supplied.provider_usage_budget_usd !== quote.provider_usage_budget_usd
         || supplied.price_approval_sha256 !== quote.price_approval_sha256)) {
@@ -95,6 +97,35 @@ export function testedByokRunConsent(request, deploymentId, quote) {
     }
     return { model_deployment_id: deploymentId, provider_usage_budget_usd: quote.provider_usage_budget_usd,
         price_approval_sha256: quote.price_approval_sha256 };
+}
+/** Reprice the original request on the server. Keep its original quote token for exact HTTP replay. */
+export function namedVerifierQuoteInput(request, replayKey) {
+    const { tested_byok: _approval, ...original } = request;
+    if (original.mode !== "live" || !original.verifier_id || !original.routing?.required_arm_id
+        || original.review_composer || original.byok_inventory || original.task.inputs_ref
+        || original.policy.data_classes.length !== 1 || original.policy.data_classes[0] !== "sandbox"
+        || !replayKey.trim() || replayKey.length > 200) {
+        throw new TestedByokPrecheckError("quote_unavailable", "Supply the exact checked sandbox request and its original request key.");
+    }
+    // Send every original field so the server can reject unexpected task or policy inputs.
+    return { request: original, execution_idempotency_key: replayKey };
+}
+export function checkedNamedVerifierQuote(request, quote) {
+    const budget = exactMicrousd(request.policy.budget.max_cost_usd);
+    const fee = exactMicrousd(quote?.millwork_fee_usd);
+    const expiry = Number(/^([0-9]{13})\.[a-f0-9]{64}$/.exec(quote?.approval_token ?? "")?.[1]);
+    if (!quote?.identity?.source_id || !quote.model_deployment_id || !quote.identity.served_variant_id
+        || !(expiry > Date.now()) || expiry !== Date.parse(quote.approval_expires_at)) {
+        throw new TestedByokPrecheckError("quote_unavailable", "Millwork did not return a current signed quote for this checked run.");
+    }
+    checkedTestedByokPrice(request.tested_byok, quote.model_deployment_id, budget, fee, quote);
+    return quote.millwork_fee_usd;
+}
+export function requireCurrentNamedVerifierApproval(approval) {
+    const expiry = Number(/^([0-9]{13})\.[a-f0-9]{64}$/.exec(approval?.approval_token ?? "")?.[1]);
+    if (!(expiry > Date.now())) {
+        throw new TestedByokPrecheckError("quote_unavailable", "Get a current signed quote for this checked request before submitting it.");
+    }
 }
 /** Check the original execute plan and quote; this never plans, renews or grants permission. */
 export function inventoryRunConsent(request, authority, quote) {
@@ -134,12 +165,28 @@ export function settledReceiptCharge(receipt) {
     if (!receipt || typeof receipt !== "object")
         return null;
     const record = receipt;
+    const terminal = record.status === "completed" || record.status === "failed"
+        || record.status === "cancelled" || record.status === "expired";
+    if (record.status !== undefined && !terminal)
+        return null;
+    if (record.accepted_verifier && record.member_attribution && record.charges && typeof record.charges === "object") {
+        const charges = record.charges;
+        const fee = charges.platform_fee_cents;
+        const usage = charges.provider_usage_microusd;
+        if (!terminal
+            || typeof fee !== "number" || !Number.isSafeInteger(fee) || fee < 0
+            || typeof usage !== "number" || !Number.isSafeInteger(usage) || usage < 0
+            || !Number.isSafeInteger(fee * 10_000 + usage))
+            return null;
+        return (fee * 10_000 + usage) / 1_000_000;
+    }
     if (record.byok_inventory !== undefined) {
         if (!record.byok_inventory || typeof record.byok_inventory !== "object")
             return null;
         const inventory = record.byok_inventory;
-        if (!["not_sent", "known_paid", "rejected_paid"].includes(String(inventory.outcome))
+        if (!["not_sent", "known_paid", "rejected_paid", "refused_unbilled"].includes(String(inventory.outcome))
             || inventory.unresolved_exposure_microusd !== 0
+            || inventory.outcome === "refused_unbilled" && inventory.provider_cost_microusd !== 0
             || !Number.isSafeInteger(inventory.provider_cost_microusd)
             || inventory.provider_cost_microusd < 0)
             return null;

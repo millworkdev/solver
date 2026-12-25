@@ -8,10 +8,24 @@ export interface ByokBlocker {
     message: string;
     evidence_refs: string[];
 }
+/** Customer-facing projection, negotiated independently of legacy diagnostics. */
+export interface ByokCustomerAction {
+    state: "listed_only" | "temporary" | "account_action" | "unset" | "excluded" | "available" | (string & {});
+    code: string;
+    actor: string;
+    remedy: string;
+    settings_path: string | null;
+    contributing_causes: Array<ByokBlocker | {
+        code: string;
+    }>;
+    access_source: string | null;
+    arrived_at: string | null;
+    revision: string | null;
+}
 export interface ByokReadiness {
     disposition: "ready" | "needs_action" | "not_available";
     evaluated_at: string;
-    planner_version: "openrouter.inventory/v1" | "openai.inventory/v1" | "gemini.inventory/v1" | "xai.inventory/v1" | "deepseek.inventory/v1" | "moonshot.inventory/v1" | "fireworks.inventory/v1" | "bedrock.inventory/v1" | "anthropic.inventory/v1" | "byok.inventory/unsupported";
+    planner_version: "openrouter.inventory/v1" | "openai.inventory/v1" | "gemini.inventory/v1" | "xai.inventory/v1" | "deepseek.inventory/v1" | "moonshot.inventory/v1" | "fireworks.inventory/v1" | "bedrock.inventory/v1" | "anthropic.inventory/v1" | "huggingface.inventory/v1" | "byok.inventory/unsupported";
     policy_revision: number | null;
     blockers: ByokBlocker[];
 }
@@ -86,13 +100,14 @@ export interface ByokInventorySnapshot {
     connection_id: string;
     source_id: string;
     binding_revision: number;
-    scope: "account_observed" | "bound_profile_observed";
+    scope: "account_observed" | "bound_profile_observed" | "source_candidates";
     completeness: "complete" | "partial" | "importing" | "failed";
     as_of: string;
     observed_count: number;
     failure_code: string | null;
 }
 export interface ByokInventoryRoute {
+    customer_action?: ByokCustomerAction;
     item_id: string;
     route_id: string;
     observation_revision: string;
@@ -236,7 +251,12 @@ export interface ByokPlanRequest {
     };
     authority_id?: string;
 }
-export type ByokPreparedRequest = OpenRouterPreparedRequest | AnthropicPreparedRequest;
+export type ByokPreparedRequest = OpenRouterPreparedRequest | HuggingFacePreparedRequest | AnthropicPreparedRequest;
+export interface HuggingFacePreparedRequest {
+    model: string;
+    stream: false;
+    max_tokens: number;
+}
 export interface OpenRouterPreparedRequest {
     model: string;
     stream: false;
@@ -318,10 +338,15 @@ export interface ByokBound {
     rate_digest: string;
     source_contract_revision: string;
     assumptions: string[];
+    huggingface_pricing?: {
+        input: number;
+        output: number;
+    };
     class_evidence?: ByokClassEvidence;
     anthropic_evidence?: AnthropicBoundEvidence;
 }
 export interface ByokPlanWire {
+    customer_action?: ByokCustomerAction;
     purpose: "add" | "execute";
     item_id: string;
     route_id: string;
@@ -378,6 +403,7 @@ export interface ByokAuthorityWire {
     arm_registration_template: ByokInventoryArmTemplate;
 }
 export interface ByokAuthorityOperation {
+    customer_action?: ByokCustomerAction;
     operation_key: string;
     state: "confirmed" | "refused";
     response_status: number;
@@ -412,7 +438,7 @@ export interface ByokInventoryApproval {
 }
 /** Unknown paid exposure is retained separately from any reported partial cost. */
 export interface ByokInventoryReceipt {
-    provider_cost_basis?: "frozen_native_rate_calculation";
+    provider_cost_basis?: "frozen_native_rate_calculation" | "estimated";
     native_outcome?: "ok" | "no_visible_output" | "truncated" | "refused" | "malformed" | "identity_mismatch" | "usage_unreliable" | "bound_exceeded";
     /** Immutable permission and source controls retained for this invocation. */
     authority: ByokAuthorityWire;
@@ -436,14 +462,19 @@ export interface ByokInventoryReceipt {
     route_id: string;
     observation_revision: string;
     plan_digest: string;
-    outcome: "not_sent" | "known_paid" | "rejected_paid" | "unknown_paid";
+    outcome: "not_sent" | "refused_unbilled" | "known_paid" | "rejected_paid" | "unknown_paid";
     provider_cost_microusd: number | null;
     reported_cost_microusd: number | null;
     unresolved_exposure_microusd: number;
     bound: ByokBound;
     blockers: ByokBlocker[];
     reported_model_id: string | null;
+    reported_model_confirmation?: "confirmed" | "unconfirmed" | "mismatch";
     reported_provider: string | null;
+    reported_provider_confirmation?: "confirmed" | "unconfirmed" | "mismatch";
+    reported_provider_location?: "body:provider";
+    reported_gateway?: string | null;
+    reported_gateway_location?: "header:x-inference-provider";
 }
 /** Exact selected-check wire; metadata/plan reads grant no paid authority. */
 export interface ByokCheckSelection {

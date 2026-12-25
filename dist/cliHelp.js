@@ -41,6 +41,8 @@ export function topLevelHelpText() {
         "  millwork usage --period YYYY-MM",
         "  millwork receipt <execution-id>",
         "  millwork quote <model-deployment-id> --provider-usage-budget-usd <USD>",
+        "  millwork quote --request-file <checked-sandbox-request.json> --replay-key <key> --json",
+        "  millwork run --request-file <checked-sandbox-request.json> --quote-file <signed-quote.json> --replay-key <key> --json",
         "  millwork allowance     template pool allowance, not a price quote",
         "  Add --json for structured output. These reads are built here; installation availability follows the release.",
         "",

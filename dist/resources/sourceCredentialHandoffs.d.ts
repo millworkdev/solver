@@ -15,6 +15,7 @@ export declare class SourceCredentialHandoffsResource {
     start(input: {
         sourceId: string;
         authScheme: SourceAuthScheme;
+        replaceConnectionId?: string;
     }, options?: {
         idempotencyKey?: string;
     }): Promise<StartedSourceCredentialHandoff>;
