@@ -20,6 +20,10 @@ export const MAINTAINED_KIT_FILES = [
     "existing-node-app.mjs",
     "minimal-node-dock.mjs",
     "minimal-python-dock.py",
+    "millwork_output_check.py",
+    "customer_score_check.py",
+    "check_locally.py",
+    "serve.py",
     "README.md",
     "DEPLOYMENT_RECIPE.md",
 ];
@@ -83,13 +87,19 @@ async function assertInsideWorkspace(cwd, requestedPath, refusal) {
 async function directoryHoldsKit(candidate) {
     try {
         for (const file of MAINTAINED_KIT_FILES) {
-            await access(join(candidate, file), fsConstants.R_OK);
+            await access(kitAssetPath(candidate, file), fsConstants.R_OK);
         }
         return true;
     }
     catch {
         return false;
     }
+}
+// The installed kit is flat. Only the source-tree fallback spans two sibling
+// directories, so an incomplete installed kit never borrows a sibling file.
+function kitAssetPath(root, file) {
+    const pythonSource = root !== installedKitRoot() && file.endsWith(".py") && file !== "minimal-python-dock.py";
+    return join(pythonSource ? `${root}-python` : root, file);
 }
 /** The kit shipped inside this package. An installed customer has no Millwork
  *  checkout, so this is the only copy they can be handed. */
@@ -104,18 +114,12 @@ export async function findMaintainedKitRoot(startDirectories) {
         let current = resolve(start);
         for (let depth = 0; depth < 10; depth += 1) {
             const candidate = join(current, "examples", "output-check-handler");
-            try {
-                await access(join(candidate, "handler.mjs"), fsConstants.R_OK);
-                await access(join(candidate, "compatibility-kit.mjs"), fsConstants.R_OK);
-                await access(join(candidate, RECIPE_FILE), fsConstants.R_OK);
+            if (await directoryHoldsKit(candidate))
                 return candidate;
-            }
-            catch {
-                const parent = dirname(current);
-                if (parent === current)
-                    break;
-                current = parent;
-            }
+            const parent = dirname(current);
+            if (parent === current)
+                break;
+            current = parent;
         }
     }
     throw new InspectionUsageError("This copy of the Millwork CLI does not carry the maintained output-check adapter. Reinstall the published package, or run the command from a directory that already contains the adapter files.");
@@ -181,7 +185,7 @@ async function copyMaintainedKit(sourceRoot, destination, selectedCheck) {
                     + `export { runHardCheck, scoreQuality, labelledCases } from "./${selectedCheck}";\n`, { flag: "wx" });
             }
             else {
-                await copyFile(join(sourceRoot, file), join(destination, file), fsConstants.COPYFILE_EXCL);
+                await copyFile(kitAssetPath(sourceRoot, file), join(destination, file), fsConstants.COPYFILE_EXCL);
             }
             written.push(file);
         }

@@ -109,5 +109,7 @@ export interface VerifierLifecycleIo {
 export declare class VerifierLifecycleUsageError extends Error {
 }
 type ConnectionClient = Pick<Solver, "verifierConnection">;
+/** Said when a private page closed while it was still empty. */
+export declare const CLOSED_PAGE = "The private page for this setup no longer takes a key: it expired, or the connection changed.";
 export declare function runVerifierLifecycle(solver: ConnectionClient, command: VerifierLifecycleCommand, args: string[], io: VerifierLifecycleIo): Promise<number>;
 export {};

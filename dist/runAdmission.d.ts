@@ -1,6 +1,10 @@
 import { type RunAuthorizationBoundary } from "./runAuthorizationBoundary.js";
 import type { DataClass, ExecutionRequest, NamedVerifierQuote, NamedVerifierQuoteRequest, TestedByokQuote, TestedByokRunApproval } from "./types.js";
 import type { ByokAuthorityWire, ByokInventoryApproval, ByokQuoteWire } from "./modelInventory.js";
+export { readCheckFeedback } from "./checkFeedback.js";
+export type { CheckFeedback } from "./checkFeedback.js";
+export { checkUnavailableDocument, runCheckFields, settleRunCheck } from "./checkSelection.js";
+export type { CheckRecord, CheckSelection, SettledRunCheck } from "./checkSelection.js";
 declare const ONE_RUN_APPROVAL_BRAND: unique symbol;
 declare const ONE_RUN_APPROVAL_SCHEMA = "millwork.one-run-approval/v1";
 export type RunAccessLane = "byok" | "millwork_pool";
@@ -73,6 +77,8 @@ export interface RunRequestPreview {
     account_id: string;
     task: ExecutionRequest["task"];
     verifier_id: string;
+    /** Present only when the run names an exact check definition. */
+    verifier_hash?: string;
     arm_id: string;
     provider_id: string;
     access_lane: RunAccessLane;
@@ -103,6 +109,32 @@ export interface StandingRunAuthorization {
     expires_at: string;
     revoked_at?: string | null;
 }
+export interface RecordedRunCheck {
+    verifier_id: string;
+    verifier_hash: string;
+}
+/** The settings one run was sent with. They rebuild the original request after
+ * the current model, price or limits changed. Never the task text. */
+export interface RecordedRunTerms {
+    account_id: string;
+    arm_id: string;
+    provider_id: string;
+    access_lane: RunAccessLane;
+    policy: ExecutionRequest["policy"];
+    /** Absent for a signed member quote, which the caller keeps in its own file. */
+    tested_byok?: TestedByokRunApproval;
+}
+/** What this machine recorded about a run that was already sent. */
+export interface RecordedRun {
+    /** The check sent with it, or null when it recorded none. */
+    check: RecordedRunCheck | null;
+    /** Null for a run recorded by an older client. */
+    terms: RecordedRunTerms | null;
+    execution_id: string | null;
+    /** Its outcome is unknown and the server no longer recognizes its request
+     * key, so sending it again could start a second run. */
+    replay_window_closed: boolean;
+}
 export interface OneRunApproval {
     kind: "one_run";
     approved_request_hash: string;
@@ -126,11 +158,22 @@ export interface RunAdmissionGrant {
     declared_maximum_usd: number | null;
     execution_id: string | null;
 }
-export type RunAdmissionErrorCode = "missing_authorization" | "authorization_expired" | "authorization_revoked" | "authorization_out_of_coverage" | "charge_estimate_unavailable" | "per_run_cap_exceeded" | "aggregate_exhausted" | "approval_request_mismatch" | "approval_not_host_issued" | "approval_expired" | "replay_request_mismatch" | "replay_closed" | "authorization_file_invalid" | "admission_storage_insecure" | "admission_storage_unavailable";
+export type RunAdmissionErrorCode = "missing_authorization" | "authorization_expired" | "authorization_revoked" | "authorization_out_of_coverage" | "charge_estimate_unavailable" | "per_run_cap_exceeded" | "aggregate_exhausted" | "approval_request_mismatch" | "approval_not_host_issued" | "approval_expired" | "replay_request_mismatch" | "replay_closed" | "replay_window_closed" | "authorization_file_invalid" | "admission_storage_insecure" | "admission_storage_unavailable";
 export declare class RunAdmissionError extends Error {
     readonly code: RunAdmissionErrorCode;
     constructor(code: RunAdmissionErrorCode, message: string);
 }
+/** Shared by the CLI and MCP server when an unconfirmed run is too old to send again. */
+export declare function replayWindowClosedDocument(replayKey: string): {
+    state: "outcome_unknown";
+    refusal_code: "replay_window_closed";
+    detail: string;
+    replay_key: string;
+    next_action: {
+        type: "reconcile_in_runs";
+        detail: string;
+    };
+};
 export interface RunAdmissionStoreOptions {
     /**
      * The resolved trust boundary. Only `resolveRunAuthorizationBoundary` proves
@@ -171,6 +214,14 @@ export declare class RunAdmissionStore {
     private readonly journalFile;
     private readonly now;
     constructor(options: RunAdmissionStoreOptions);
+    /** What was already sent under this key, or undefined when nothing was. It
+     * only rebuilds the original request, whose hash the host still approves. */
+    recordedRun(replayKey: string): Promise<RecordedRun | undefined>;
+    /** An unreadable or future time is not evidence that the key is still known. */
+    private replayWindowClosed;
+    /** An unconfirmed run is sent again only while the server still recognizes
+     * its key. A managed quote is exempt: the server keeps that claim for good. */
+    private assertReplayable;
     /** Recover a recorded execution, or explicitly replay an uncertain original
      * submission. The caller-owned amount only rebuilds the original hash: exact
      * current host approval and its read-only ledger remain authoritative. This
@@ -237,4 +288,3 @@ export declare class RunAdmissionStore {
     private refuseStandingAuthorization;
     private updateReservation;
 }
-export {};

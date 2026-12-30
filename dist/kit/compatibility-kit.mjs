@@ -137,7 +137,7 @@ function isVerifierResult(body) {
   if (body.named_metrics !== undefined) {
     const metrics = body.named_metrics;
     if (metrics === null || typeof metrics !== "object" || Array.isArray(metrics)) return false;
-    if (!Object.values(metrics).every((value) => typeof value === "number" && !Number.isNaN(value))) return false;
+    if (!Object.values(metrics).every(Number.isFinite)) return false;
   }
   return true;
 }
@@ -198,8 +198,12 @@ function refused(observed, status) {
   return null;
 }
 
+function adapterStatus(observed) {
+  return observed.status === 200 ? null : `expected HTTP 200, got ${describeStatus(observed)}`;
+}
+
 function failClosed(observed) {
-  if (observed.status !== 200) return `expected HTTP 200, got ${describeStatus(observed)}`;
+  if (observed.status !== 200) return adapterStatus(observed);
   if (observed.verdict === undefined) return "expected a VerifierResult body";
   if (observed.verdict.is_correct !== false || observed.verdict.quality_score !== 0) {
     return "expected is_correct false and quality_score 0";
@@ -207,10 +211,20 @@ function failClosed(observed) {
   return null;
 }
 
-function validResult(observed) {
-  if (observed.status !== 200) return `expected HTTP 200, got ${describeStatus(observed)}`;
+function protocolResult(observed) {
+  if (!(observed.status >= 200 && observed.status < 300)) return `expected HTTP 2xx, got ${describeStatus(observed)}`;
   if (observed.verdict === undefined) return "expected a VerifierResult body (is_correct, quality_score from 0 to 1)";
   return null;
+}
+
+// Keep the kit's strict 200 requirement separate from the wire contract.
+// Both assessments use the same response, so a paid check is never repeated
+// just to classify the result.
+function verdictChecks(observed, inBound, adapterFailure = adapterStatus(observed)) {
+  return {
+    adapter_conventions: adapterFailure,
+    protocol: inBound(observed, protocolResult(observed)),
+  };
 }
 
 function withinBound(observed, boundMs, what) {
@@ -227,7 +241,7 @@ function matchesLabelledExpectation(observed, expectation) {
   if (expectation.technical_failure !== undefined) {
     return refused(observed, expectation.technical_failure.status);
   }
-  const invalid = validResult(observed);
+  const invalid = protocolResult(observed);
   if (invalid !== null) return invalid;
   const verdict = observed.verdict;
   if (verdict.is_correct !== expectation.is_correct) {
@@ -358,6 +372,25 @@ async function runSharedCases(context) {
   // observed and named; that grace never lets a late answer pass.
   const inProbeBound = (observed, failure) => failure ?? withinBound(observed, bounds.probeMs, "registration probe bound");
   const inEvaluationBound = (observed, failure) => failure ?? withinBound(observed, bounds.evaluationMs, "evaluation bound");
+  const placementChecks = (observed, expectation, original) => {
+    const mismatch = matchesLabelledExpectation(observed, expectation);
+    // Both representations must satisfy the customer's expectations.
+    // Requiring identical scores, rules and metrics across two calls is
+    // a separate convention that a probabilistic evaluator may not meet.
+    const difference = original && canonicalVerdict(observed.verdict) !== canonicalVerdict(original.verdict)
+      ? "the same output as model text and as agent JSON got different results (verdict, quality, anchors or metrics)"
+      : null;
+    if (expectation.technical_failure !== undefined) {
+      return {
+        ...(original ? { adapter_conventions: difference } : {}),
+        labelled_cases: inEvaluationBound(observed, mismatch),
+      };
+    }
+    return {
+      ...verdictChecks(observed, inEvaluationBound, adapterStatus(observed) ?? difference),
+      labelled_cases: mismatch,
+    };
+  };
 
   if (access.mode === "authenticated") {
     const missing = await send({ body: probeBody, timeoutMs: probeTimeout });
@@ -366,7 +399,7 @@ async function runSharedCases(context) {
     const wrong = await send({ body: probeBody, headers: bearer(access.wrongKey), timeoutMs: probeTimeout });
     record("access.wrong_key_before_probe", "Intentional failure: the reserved probe with a wrong key is refused (401).", true, inProbeBound(wrong, refused(wrong, 401)), wrong);
   } else {
-    record("access.public", "Public access chosen: the endpoint accepts calls without a key.", false, null, null, "not_applicable");
+    record("access.public", "Public access chosen: the endpoint accepts calls without a key.", false, { protocol: null }, null, "not_applicable");
   }
 
   const probe = await send({ body: probeBody, headers: validHeaders, timeoutMs: probeTimeout });
@@ -374,7 +407,7 @@ async function runSharedCases(context) {
     "probe.reserved",
     "The reserved registration probe gets the fixed fail-closed verdict within Millwork's probe bound.",
     false,
-    inProbeBound(probe, failClosed(probe)),
+    verdictChecks(probe, inProbeBound, failClosed(probe)),
     probe,
   );
 
@@ -383,7 +416,8 @@ async function runSharedCases(context) {
     headers: validHeaders,
     timeoutMs: probeTimeout,
   });
-  record("request.chunked_post", "Test input: the probe sent as a chunked POST is read in full.", false, inProbeBound(chunked, failClosed(chunked)), chunked);
+  record("request.chunked_post", "Test input: the probe sent as a chunked POST is read in full.", false,
+    verdictChecks(chunked, inProbeBound, failClosed(chunked)), chunked);
 
   const nestedMarker = await send({
     body: JSON.stringify({ candidate: { labelled_test_input: { solverapi_probe: "kit" } } }),
@@ -413,7 +447,8 @@ async function runSharedCases(context) {
     headers: validHeaders,
     timeoutMs: evaluationTimeout,
   });
-  record("mapping.plain_model_text", "Test input: plain model text gets a valid VerifierResult.", false, inEvaluationBound(plainText, validResult(plainText)), plainText);
+  record("mapping.plain_model_text", "Test input: plain model text gets a valid VerifierResult.", false,
+    verdictChecks(plainText, inEvaluationBound), plainText);
 
   const verdicts = new Map();
   for (const labelled of labelledCases) {
@@ -433,7 +468,7 @@ async function runSharedCases(context) {
       `labelled.${labelled.id}`,
       `Placement case: ${labelled.label}`,
       labelled.expect.technical_failure !== undefined,
-      inEvaluationBound(observed, matchesLabelledExpectation(observed, labelled.expect)),
+      placementChecks(observed, labelled.expect),
       observed,
     );
     if (isStructured(labelled.candidate)) {
@@ -442,18 +477,11 @@ async function runSharedCases(context) {
         headers: validHeaders,
         timeoutMs: evaluationTimeout,
       });
-      // The labelled expectation applies to both representations, and the two
-      // results must match in full: verdict, quality, anchors and metrics.
-      const mismatch =
-        matchesLabelledExpectation(asModelText, labelled.expect)
-        ?? (canonicalVerdict(asModelText.verdict) !== canonicalVerdict(observed.verdict)
-          ? "the same output as model text and as agent JSON got different results (verdict, quality, anchors or metrics)"
-          : null);
       record(
         `mapping.model_text_matches_agent_json.${labelled.id}`,
         `Placement case ${labelled.id} sent as model text gets the same result, anchors included, as agent JSON.`,
         false,
-        inEvaluationBound(asModelText, mismatch),
+        placementChecks(asModelText, labelled.expect, observed),
         asModelText,
       );
     }
@@ -467,17 +495,35 @@ async function runSharedCases(context) {
 
 function createRecorder() {
   const cases = [];
-  const record = (id, description, intentionalFailure, failure, observed, status) => {
+  const assessments = {
+    protocol: { passed: true, failed_cases: [] },
+    adapter_conventions: { passed: true, failed_cases: [] },
+    labelled_cases: { passed: true, failed_cases: [] },
+  };
+  const record = (id, description, intentionalFailure, checks, observed, status) => {
+    // Access, rotation, malformed requests and injected adapter failures
+    // are adapter-only checks. A verdict case can test several things.
+    const results = checks === null || typeof checks === "string" ? { adapter_conventions: checks } : checks;
+    const outcomes = {};
+    let failure = null;
+    for (const [area, reason] of Object.entries(results)) {
+      outcomes[area] = status ?? (reason === null ? "passed" : "failed");
+      if (reason === null) continue;
+      assessments[area].passed = false;
+      assessments[area].failed_cases.push(id);
+      failure ??= reason;
+    }
     cases.push({
       id,
       description,
       input: intentionalFailure ? "intentional_failure" : "test_input",
       outcome: status ?? (failure === null ? "passed" : "failed"),
+      assessments: outcomes,
       ...(failure !== null ? { reason: failure } : {}),
       ...(observed !== null && observed !== undefined ? { observed } : {}),
     });
   };
-  return { cases, record };
+  return { cases, record, assessments };
 }
 
 function containsSecret(value, secrets) {
@@ -506,7 +552,7 @@ export function assertReportHasNoCredentials(report, secrets) {
   }
 }
 
-function buildReport({ targetDescription, accessMode, cases, secrets }) {
+function buildReport({ targetDescription, accessMode, cases, assessments, secrets }) {
   const failed = cases.filter((entry) => entry.outcome === "failed").length;
   const passed = cases.filter((entry) => entry.outcome === "passed").length;
   const report = {
@@ -517,6 +563,7 @@ function buildReport({ targetDescription, accessMode, cases, secrets }) {
     scope_note: SCOPE_NOTE,
     summary: { passed, failed, not_applicable: cases.length - passed - failed },
     passed: failed === 0,
+    assessments,
     cases,
   };
   assertReportHasNoCredentials(report, secrets);
@@ -575,7 +622,7 @@ async function runDeployed(target, accessOption, labelledCases, bounds) {
     throw new KitUsageError("Overlapping and retired keys only apply to authenticated access.");
   }
 
-  const { cases, record } = createRecorder();
+  const { cases, record, assessments } = createRecorder();
   const send = async (request) => observe(await sendRequest(url.href, request));
   await runSharedCases({ send, access, bounds, labelledCases, record, local: false });
 
@@ -593,6 +640,7 @@ async function runDeployed(target, accessOption, labelledCases, bounds) {
     targetDescription: { kind: "deployed", endpoint: `${url.origin}${url.pathname}` },
     accessMode: access.mode,
     cases,
+    assessments,
     secrets: [access.currentKey ?? "", access.wrongKey ?? "", ...overlapKeys, ...retiredKeys],
   });
 }
@@ -630,7 +678,7 @@ async function runLocal(target, accessOption, labelledCases, bounds) {
   const adapterAccess =
     accessOption.mode === "authenticated" ? authenticatedAccess({ acceptedKeys: () => acceptedKeys }) : publicAccess();
 
-  const { cases, record } = createRecorder();
+  const { cases, record, assessments } = createRecorder();
   const probeTimeout = bounds.probeMs + 1_000;
   const serveWith = (hooks, limits) =>
     serveLocally(createOutputCheckRequestListener({ access: adapterAccess, limits: limits ?? target.limits, ...hooks }));
@@ -680,6 +728,7 @@ async function runLocal(target, accessOption, labelledCases, bounds) {
     targetDescription: { kind: "local", endpoint: "loopback, this process" },
     accessMode: access.mode,
     cases,
+    assessments,
     secrets: [currentKey, replacementKey, wrongKey],
   });
 }
@@ -791,6 +840,9 @@ export function formatKitReport(report) {
     if (entry.reason !== undefined) lines.push(`      ${entry.reason}`);
   }
   lines.push("");
+  for (const [area, result] of Object.entries(report.assessments ?? {})) {
+    lines.push(`${area.replaceAll("_", " ")}: ${result.passed ? "passed" : "failed (" + result.failed_cases.join(", ") + ")"}`);
+  }
   const { passed, failed, not_applicable: notApplicable } = report.summary;
   lines.push(`${passed} passed, ${failed} failed${notApplicable > 0 ? `, ${notApplicable} not applicable` : ""}.`);
   return lines.join("\n");

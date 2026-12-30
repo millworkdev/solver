@@ -32,6 +32,47 @@ function refusal(error, connection) {
     }
     throw error;
 }
+/** What one connection read proves about the key of one private page. Anything
+ *  it does not prove is unknown. `rememberedHandle` is the key this setup is
+ *  already known to have saved. All clients share this rule and its case table. */
+export function privateKeyState(view, now, rememberedHandle) {
+    const recordUnreadable = view.last_operation?.status !== undefined;
+    const last = recordUnreadable ? null : view.last_operation;
+    const recorded = typeof last?.resulting_state?.handle === "string" ? last.resulting_state.handle : undefined;
+    const inUse = (handle) => handle !== undefined && view.status === "active" && view.handle === handle;
+    if (last?.kind === "promote" && last.phase === "committed")
+        return inUse(recorded) ? "connected" : "completed";
+    if (view.status === "unknown")
+        return "unknown";
+    const own = last?.kind === "stage" ? recorded ?? rememberedHandle : rememberedHandle;
+    if (own !== undefined) {
+        if (view.pending_key?.handle === own)
+            return "waiting";
+        if (inUse(own))
+            return "connected";
+        if (view.last_test?.outcome === "failed" && view.last_test.handle === own)
+            return "failed";
+        return recordUnreadable ? "unknown" : "replaced";
+    }
+    if (last?.kind !== "intent" || last.phase !== "created")
+        return "unknown";
+    const expiresAt = Date.parse(String(last.resulting_state?.expires_at));
+    if (Number.isNaN(expiresAt) || typeof last.generation !== "number" || typeof view.generation !== "number")
+        return "unknown";
+    return expiresAt <= now || last.generation !== view.generation ? "closed" : "open";
+}
+function lifecycleOutcome(state, connection) {
+    switch (state) {
+        case "connected":
+        case "completed": return { state: "done", next_action: null, connection };
+        case "failed": return { state: "test_failed", next_action: "start_again", connection };
+        case "waiting": return { state: "pending", next_action: "resume", connection };
+        case "open": return { state: "action_required", next_action: "enter_key", connection };
+        case "closed":
+        case "replaced": return { state: "changed", next_action: "inspect", connection };
+        default: return { state: "unknown", next_action: "resume", connection };
+    }
+}
 /** Secretless protected verifier lifecycle. Enter the key only on the private page. */
 export class VerifierConnection {
     http;
@@ -78,19 +119,10 @@ export class VerifierConnection {
         const before = initial.view;
         if (!before)
             return { state: "unknown", next_action: "resume", connection: null };
-        const recorded = before.last_operation;
-        if (recorded?.status !== "unknown" && recorded?.kind === "promote" && recorded.phase === "committed") {
-            return { state: "done", next_action: null, connection: before };
-        }
-        const stagedHandle = recorded?.status !== "unknown" && recorded?.kind === "stage" && typeof recorded.resulting_state?.handle === "string"
-            ? recorded.resulting_state.handle : null;
-        if (!stagedHandle)
-            return { state: "action_required", next_action: "enter_key", connection: before };
+        const found = privateKeyState(before, Date.now());
         const pending = before.pending_key;
-        if (pending && pending.handle !== stagedHandle)
-            return { state: "changed", next_action: "inspect", connection: before };
-        if (!pending)
-            return this.classifyPromotion(before, stagedHandle);
+        if (found !== "waiting" || !pending)
+            return lifecycleOutcome(found, before);
         let writeRefusal = null;
         try {
             await this.testAndPromote(verifierId, { handle: pending.handle, captured_generation: pending.captured_generation }, { operationKey, idempotencyKey: requestKey });
@@ -104,11 +136,9 @@ export class VerifierConnection {
         const after = readBack.view;
         if (!after)
             return writeRefusal ?? { state: "unknown", next_action: "resume", connection: null };
-        if (writeRefusal) {
-            const classified = this.classifyPromotion(after, stagedHandle);
-            return classified.state === "test_failed" || classified.state === "done" ? classified : { ...writeRefusal, connection: after };
-        }
-        return this.classifyPromotion(after, stagedHandle);
+        const outcome = lifecycleOutcome(privateKeyState(after, Date.now(), pending.handle), after);
+        return writeRefusal && outcome.state !== "test_failed" && outcome.state !== "done"
+            ? { ...writeRefusal, connection: after } : outcome;
     }
     /** Explicit confirmation is required because disconnect is a write. */
     async disconnect(verifierId, operationKey, requestKey, confirmed) {
@@ -142,15 +172,5 @@ export class VerifierConnection {
             const refused = refusal(error, null);
             return refused ? { view: null, refused } : { view: null };
         }
-    }
-    classifyPromotion(view, stagedHandle) {
-        if (view.status === "active" && view.handle === stagedHandle)
-            return { state: "done", next_action: null, connection: view };
-        if (view.last_test?.outcome === "failed" && view.last_test.handle === stagedHandle) {
-            return { state: "test_failed", next_action: "start_again", connection: view };
-        }
-        if (view.pending_key?.handle === stagedHandle)
-            return { state: "pending", next_action: "resume", connection: view };
-        return { state: "changed", next_action: "inspect", connection: view };
     }
 }

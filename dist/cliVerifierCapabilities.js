@@ -75,7 +75,7 @@ const verifierCommands = [
     },
     {
         command: "verifier connect",
-        summary: "Connect an endpoint: public with no key, or managed with a key Millwork holds. Can continue into a first governed run.",
+        summary: "Connect an endpoint: public with no key, or managed with a key Millwork holds. Can continue into a first governed run. Without --data-class the check may judge public and sandbox output.",
         booleanFlags: [JSON_FLAG, "--yes", "--connect-only", "--declare-deterministic", "--open-browser", "--no-browser"],
         valueFlags: [
             "--verifier-id", "--endpoint", "--name", "--version", "--data-class", "--stop-days", "--stop-date",
@@ -86,7 +86,7 @@ const verifierCommands = [
         network: "millwork_api",
         credential: "millwork_account_key",
         spend: "run_authorization_required",
-        spendNote: "Connecting costs nothing. Passing --objective continues into a governed run, which is priced and separately authorized. Pass --connect-only to stop after connecting.",
+        spendNote: "Connecting costs nothing. Passing --objective continues into a governed run, which is priced and separately authorized, also with --json. Pass --connect-only to stop after connecting.",
     },
     {
         command: "verifier list",

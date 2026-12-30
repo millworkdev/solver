@@ -2,6 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { hostOwnedChainFailure } from "./runAuthorizationBoundary.js";
+// The MCP server bundles this module as its one entry to the run rules it
+// shares with the CLI, so the check rules leave through it too.
+export { readCheckFeedback } from "./checkFeedback.js";
+export { checkUnavailableDocument, runCheckFields, settleRunCheck } from "./checkSelection.js";
 const AUTHORIZATION_SCHEMA = "millwork.run-authorizations/v1";
 const LEDGER_SCHEMA = "millwork.run-admission-ledger/v1";
 const JOURNAL_SCHEMA = "millwork.run-admission-recovery-journal/v1";
@@ -76,9 +80,14 @@ export function assertTestedByokFunding(account, feeUsd) {
 export function testedByokRunConsent(request, deploymentId, quote) {
     const budget = exactMicrousd(request.policy.budget.max_cost_usd);
     const fee = exactMicrousd(quote?.millwork_fee_usd);
-    if (request.mode === "echo" || request.review_composer || request.verifier_id
+    if (request.mode === "echo" || request.review_composer || Boolean(request.verifier_id) !== Boolean(request.verifier_hash)
         || request.policy.on_eval?.some(action => action !== "gate") || !request.routing?.required_arm_id) {
-        throw new TestedByokPrecheckError("quote_unavailable", "A tested customer-owned run requires one exact saved model, the built-in check, and no fallback or repair.");
+        throw new TestedByokPrecheckError("quote_unavailable", "A tested customer-owned run requires one exact saved model and no fallback or repair. To use your own check, name its verifier_id and verifier_hash together.");
+    }
+    // The approved price covers one exact check, so a quote for another check, or
+    // for none, cannot approve this request.
+    if (request.verifier_id !== quote?.check?.verifier_id || request.verifier_hash !== quote?.check?.verifier_hash) {
+        throw new TestedByokPrecheckError("quote_unavailable", "The quote does not cover the output check selected for this run. Get a new quote with that check.");
     }
     return checkedTestedByokPrice(request.tested_byok, deploymentId, budget, fee, quote);
 }
@@ -207,6 +216,24 @@ export class RunAdmissionError extends Error {
         this.name = "RunAdmissionError";
     }
 }
+/** The server keeps a request key for 24 hours.
+ * After that the same request would start, and charge, a new run. The margin
+ * covers a request that is still on its way when the key expires. */
+const REPLAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const REPLAY_DELIVERY_MARGIN_MS = 5 * 60 * 1000;
+/** Shared by the CLI and MCP server when an unconfirmed run is too old to send again. */
+export function replayWindowClosedDocument(replayKey) {
+    return {
+        state: "outcome_unknown",
+        refusal_code: "replay_window_closed",
+        detail: "This run was sent more than 24 hours ago and its outcome was never confirmed. Sending it again could start and charge a second run, so nothing was sent.",
+        replay_key: replayKey,
+        next_action: {
+            type: "reconcile_in_runs",
+            detail: "Open Runs in the Millwork app and look for this task around the time you sent it. If it is there, use that run. If it is not, start a new run with a new request key.",
+        },
+    };
+}
 function stableValue(value) {
     if (Array.isArray(value))
         return value.map(stableValue);
@@ -237,6 +264,8 @@ export function previewRunRequest(context) {
         account_id: context.account_id,
         task: context.request.task,
         verifier_id: verifierIdentity(context.request),
+        // Added only when present, so approvals issued without a hash keep theirs.
+        ...(context.request.verifier_hash ? { verifier_hash: context.request.verifier_hash } : {}),
         arm_id: context.arm_id,
         provider_id: context.provider_id,
         access_lane: context.access_lane,
@@ -255,6 +284,11 @@ export function previewRunRequest(context) {
         ...canonical,
         request_hash: `sha256:${createHash("sha256").update(stableJson(canonical)).digest("hex")}`,
     };
+}
+function recordedTerms(preview) {
+    const { account_id, arm_id, provider_id, access_lane, policy, tested_byok } = preview;
+    return { account_id, arm_id, provider_id, access_lane, policy,
+        ...(tested_byok && tested_byok.approval_token === undefined ? { tested_byok } : {}) };
 }
 export function createRunReplayKey(preview) {
     return `run:${preview.request_hash.slice("sha256:".length, "sha256:".length + 16)}:${randomUUID()}`;
@@ -647,6 +681,34 @@ export class RunAdmissionStore {
         this.journalFile = options.boundary.recoveryJournalFile;
         this.now = options.now ?? (() => new Date());
     }
+    /** What was already sent under this key, or undefined when nothing was. It
+     * only rebuilds the original request, whose hash the host still approves. */
+    async recordedRun(replayKey) {
+        const { reservations } = await loadRecoveryJournal(this.journalFile);
+        const row = Object.hasOwn(reservations, replayKey) ? reservations[replayKey] : undefined;
+        if (!row)
+            return undefined;
+        const { verifier_id: verifierId, verifier_hash: verifierHash } = row.check ?? {};
+        return {
+            check: typeof verifierId === "string" && typeof verifierHash === "string"
+                ? { verifier_id: verifierId, verifier_hash: verifierHash } : null,
+            terms: row.terms ?? null,
+            execution_id: row.execution_id,
+            replay_window_closed: row.state === "reserved" && this.replayWindowClosed(row),
+        };
+    }
+    /** An unreadable or future time is not evidence that the key is still known. */
+    replayWindowClosed(row) {
+        const age = this.now().getTime() - Date.parse(row.created_at);
+        return !(age >= -REPLAY_DELIVERY_MARGIN_MS && age < REPLAY_WINDOW_MS - REPLAY_DELIVERY_MARGIN_MS);
+    }
+    /** An unconfirmed run is sent again only while the server still recognizes
+     * its key. A managed quote is exempt: the server keeps that claim for good. */
+    assertReplayable(row, preview, replayKey) {
+        if (row.execution_id === null && !preview.managed_quote && this.replayWindowClosed(row)) {
+            throw new RunAdmissionError("replay_window_closed", replayWindowClosedDocument(replayKey).detail);
+        }
+    }
     /** Recover a recorded execution, or explicitly replay an uncertain original
      * submission. The caller-owned amount only rebuilds the original hash: exact
      * current host approval and its read-only ledger remain authoritative. This
@@ -674,6 +736,7 @@ export class RunAdmissionStore {
             if (preview.request_hash !== existing.request_hash || preview.declared_maximum_usd !== maximum) {
                 throw new RunAdmissionError("replay_request_mismatch", "Use the exact original approved request with this replay key.");
             }
+            this.assertReplayable(existing, preview, input.replayKey);
             const approval = await readHostOneRunApproval(this.boundary, preview, input.replayKey, this.now);
             if (!approval)
                 throw new RunAdmissionError("missing_authorization", "Recovery still requires the host's exact request approval.");
@@ -740,6 +803,7 @@ export class RunAdmissionStore {
                 if (existing.declared_maximum_usd !== input.preview.declared_maximum_usd) {
                     throw new RunAdmissionError("replay_request_mismatch", "This replay key belongs to a request with a different declared maximum. Use the original request with this replay key, or start a new request with a new replay key.");
                 }
+                this.assertReplayable(existing, input.preview, input.replayKey);
                 return {
                     action: existing.execution_id ? "inspect" : "replay",
                     replay_key: input.replayKey,
@@ -764,6 +828,9 @@ export class RunAdmissionStore {
             const timestamp = this.now().toISOString();
             journal.reservations[input.replayKey] = {
                 request_hash: input.preview.request_hash,
+                ...(input.preview.verifier_hash
+                    ? { check: { verifier_id: input.preview.verifier_id, verifier_hash: input.preview.verifier_hash } } : {}),
+                terms: recordedTerms(input.preview),
                 authorization_kind: authority.kind,
                 authorization_id: authority.authorization_id,
                 declared_maximum_usd: input.preview.declared_maximum_usd,

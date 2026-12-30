@@ -1,11 +1,12 @@
 // Exercise the packed artifact exactly as a user receives it: clean install,
 // module import, and the installed millwork binary's exact artifact identity.
 
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const candidateVersion = JSON.parse(readFileSync(join(repositoryRoot, "package.json"), "utf8")).version;
@@ -317,6 +318,7 @@ require("node:module").syncBuiltinESMExports();
     "recipe-c-evaluator-adapter.mjs", "recipe-d-completion-evidence.mjs",
     "selected-check.mjs",
     "existing-node-app.mjs", "minimal-node-dock.mjs", "minimal-python-dock.py",
+    "millwork_output_check.py", "customer_score_check.py", "check_locally.py", "serve.py",
     "README.md", "DEPLOYMENT_RECIPE.md",
   ];
   if (JSON.stringify(kitRecord.written) !== JSON.stringify(expectedKitFiles)) {
@@ -328,6 +330,10 @@ require("node:module").syncBuiltinESMExports();
   for (const file of expectedKitFiles) {
     const written = readFileSync(join(userWorkspace, kitDirectory, file), "utf8");
     if (written.length === 0) fail(`installed kit wrote an empty file: ${file}`);
+    if (file !== "selected-check.mjs") {
+      assert.equal(written, readFileSync(join(repositoryRoot, "dist", "kit", file), "utf8"),
+        `installed kit changed ${file} between export and init`);
+    }
     const leak = written.match(/\b(?:DH|PY|CT|RS|TL|SH)[0-9](?:\.[0-9]+)?\b|\bJ[0-9]\.[0-9]\b|\/(?:Users|home|var\/folders)\//);
     if (leak) fail(`installed kit file ${file} carries internal content: ${leak[0]}`);
   }
@@ -335,6 +341,37 @@ require("node:module").syncBuiltinESMExports();
     !== JSON.stringify([...expectedKitFiles].sort())) {
     fail("the installed kit did not write exactly the expected files into the workspace");
   }
+  // Use only the initialized files. The Python check runs through the
+  // authenticated WSGI adapter with a per-run test key and no server.
+  const initialized = join(userWorkspace, kitDirectory);
+  const python = spawnSync("python3", ["-B", "check_locally.py", "--check", "customer_score_check.py", "--json"], {
+    cwd: initialized, encoding: "utf8", env: cleanEnvironment, timeout: 30_000,
+  });
+  if (python.status !== 0) fail(`installed Python adapter failed: ${python.error ?? python.stderr}${python.stdout}`);
+  const results = JSON.parse(python.stdout);
+  assert.equal(results.passed, true);
+  for (const id of ["labelled.threshold", "labelled.below-threshold", "labelled.above-threshold",
+    "labelled.trusted-reference", "mapping.model_text_matches_agent_json.trusted-reference",
+    "mapping.model_text_matches_agent_json.above-threshold", "labelled.ambiguous", "labelled.probe",
+    "labelled.unread-field", "mapping.model_text_matches_agent_json.unread-field",
+    "labelled.repeated-name", "labelled.escaped-repeat", "labelled.nested-repeat",
+    "labelled.unavailable", "labelled.malformed-result", "judge.noninterference"]) {
+    assert.equal(results.cases.find(entry => entry.id === id)?.outcome, "passed", `Python case ${id}`);
+  }
+  const { runOutputCheck } = await import(pathToFileURL(join(initialized, "handler.mjs")).href);
+  const recipe = await import(pathToFileURL(join(initialized, "recipe-c-evaluator-adapter.mjs")).href);
+  for (const [text, expected] of [["Your order ships tomorrow.", true], ["Send your password.", false]]) {
+    for (const candidate of [text, { text }, { summary: text }, JSON.stringify({ text }), JSON.stringify({ summary: text })]) {
+      const observed = await runOutputCheck(candidate, recipe);
+      assert.equal(observed.is_correct, expected);
+      assert.equal(observed.anchor_results.evaluator_allowed, expected);
+    }
+  }
+  for (const evaluator of [() => { throw new Error("offline evaluator unavailable"); }, () => ({ decision: "allow" })]) {
+    await assert.rejects(runOutputCheck("An ordinary response.", recipe.createEvaluatorCheck(evaluator)));
+  }
+  process.stdout.write("installed evaluator examples ok (Python threshold, trusted context, quality, probe and failures, Recipe C text and JSON)\n");
+
   // Both local access modes, from a working directory whose name needs quoting.
   for (const mode of ["authenticated", "public"]) {
     const kitLocal = spawnSync(binaryPath, [

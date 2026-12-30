@@ -1,5 +1,5 @@
 import type { HttpClient } from "../httpClient.js";
-import type { Arm, ArmListFilter, ArmRegistrationOutcome, ArmWrite, Paginated } from "../types.js";
+import type { Arm, ArmListFilter, ArmRegistrationOutcome, ArmUpdate, ArmWrite, Paginated } from "../types.js";
 /** Wraps GET/POST/PATCH/DELETE /v1/arms, per the SDK documentation's resource namespaces. */
 export declare class ArmsResource {
     private readonly http;
@@ -11,7 +11,7 @@ export declare class ArmsResource {
     }): Promise<ArmRegistrationOutcome>;
     list(filter?: ArmListFilter): Promise<Paginated<Arm>>;
     get(armId: string): Promise<Arm>;
-    update(armId: string, patch: Partial<ArmWrite>, opts?: {
+    update(armId: string, patch: ArmUpdate, opts?: {
         idempotencyKey?: string;
     }): Promise<Arm>;
     disable(armId: string, opts?: {

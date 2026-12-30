@@ -1,5 +1,5 @@
 export declare const VERIFIER_KIT_OUTPUT_VERSION = "millwork.verifier-kit.v1";
-export declare const MAINTAINED_KIT_FILES: readonly ["handler.mjs", "compatibility-kit.mjs", "check-endpoint.mjs", "listing-example-check.mjs", "minimal-output-check.mjs", "recipe-a-structured-output.mjs", "recipe-b-semantic-judgment.mjs", "recipe-c-evaluator-adapter.mjs", "recipe-d-completion-evidence.mjs", "selected-check.mjs", "existing-node-app.mjs", "minimal-node-dock.mjs", "minimal-python-dock.py", "README.md", "DEPLOYMENT_RECIPE.md"];
+export declare const MAINTAINED_KIT_FILES: readonly ["handler.mjs", "compatibility-kit.mjs", "check-endpoint.mjs", "listing-example-check.mjs", "minimal-output-check.mjs", "recipe-a-structured-output.mjs", "recipe-b-semantic-judgment.mjs", "recipe-c-evaluator-adapter.mjs", "recipe-d-completion-evidence.mjs", "selected-check.mjs", "existing-node-app.mjs", "minimal-node-dock.mjs", "minimal-python-dock.py", "millwork_output_check.py", "customer_score_check.py", "check_locally.py", "serve.py", "README.md", "DEPLOYMENT_RECIPE.md"];
 export declare const RECIPE_CHECK_FILES: Readonly<{
     default: "listing-example-check.mjs";
     "0": "minimal-output-check.mjs";

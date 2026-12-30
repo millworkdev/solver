@@ -17,6 +17,14 @@ def js_string_length(value):
     return len(value.encode("utf-16-le", "surrogatepass")) // 2
 
 
+def unique_fields(pairs):
+    """Refuse an object that repeats a field; json.loads would keep only the last value."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("a field is repeated")
+    return fields
+
+
 def normalize_candidate(candidate):
     """Use the same model-text boundary as the maintained Node adapter."""
     if not isinstance(candidate, str):
@@ -24,8 +32,8 @@ def normalize_candidate(candidate):
     trimmed = candidate.strip()
     if trimmed.startswith("{") or trimmed.startswith("["):
         try:
-            return json.loads(trimmed), True
-        except (json.JSONDecodeError, RecursionError):
+            return json.loads(trimmed, object_pairs_hook=unique_fields), True
+        except (ValueError, RecursionError):
             return None, False
     return {"summary": candidate}, True
 

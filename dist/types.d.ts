@@ -39,6 +39,7 @@ export interface Arm {
     route_authority_id?: string;
     route_authority?: ByokAuthorityWire;
     inventory_readiness?: ByokReadiness;
+    can_connect_provider_key?: boolean;
     endpoint?: ArmEndpoint;
     lifecycle?: ArmLifecycle;
     artifact_hash?: string;
@@ -62,6 +63,15 @@ export interface ArmWrite {
     lifecycle?: ArmLifecycle;
     artifact?: ArmArtifact;
 }
+/** Move an existing customer model arm to private access for its exact model. */
+export type ArmModelAccess = {
+    model_deployment_id: string;
+} | {
+    route_authority_id: string;
+};
+export type ArmUpdate = Partial<ArmWrite> | {
+    replacement_model_access: ArmModelAccess;
+};
 export interface ArmListFilter {
     kind?: ArmKind;
     status?: ArmStatus;
@@ -338,6 +348,8 @@ type ModelRunApproval = {
 export type ExecutionRequest = (ExecutionRequestBase & ModelRunApproval & {
     mode?: "live";
     verifier_id?: string;
+    /** The check definition that was reviewed. Sent only with `verifier_id`; the run is refused if the check changed. */
+    verifier_hash?: string;
     routing?: {
         required_arm_id: string;
     };
@@ -346,12 +358,14 @@ export type ExecutionRequest = (ExecutionRequestBase & ModelRunApproval & {
     mode: "live";
     review_composer: ReviewComposerRequest;
     verifier_id?: never;
+    verifier_hash?: never;
     routing?: never;
     tested_byok?: never;
     byok_inventory?: never;
 }) | (ExecutionRequestBase & {
     mode: "echo";
     verifier_id?: never;
+    verifier_hash?: never;
     routing?: {
         required_arm_id: string;
     };
@@ -617,6 +631,7 @@ export interface VerificationCheck {
     failure_class: "authentication" | "credential_unavailable" | "timeout" | "network" | "egress_rejected" | "response_too_large" | "http_error" | "invalid_response" | "internal" | null;
     is_correct: boolean | null;
     quality_score: number | null;
+    anchor_results?: Record<string, boolean>;
 }
 /**
  * A check fact recorded for this slice. On a receipt this is the latest valid
@@ -724,6 +739,8 @@ export type ProposalStatus = "pending" | "approved" | "rejected" | "expired";
 export interface Proposal {
     proposal_id: string;
     status: ProposalStatus;
+    /** True after retention removes content. diff is empty and verifier_evidence is absent. */
+    content_removed?: true;
     decided_by?: string | null;
     [extra: string]: unknown;
 }
@@ -1082,6 +1099,11 @@ export interface TestedByokQuote extends TestedByokCommercialTerms {
     provider_usage_budget_usd: number;
     maximum_combined_usd: number;
     price_approval_sha256: string;
+    /** The output check this price approval covers. Absent when the run uses the built-in check. */
+    check?: {
+        verifier_id: string;
+        verifier_hash: string;
+    };
     fee_policy: {
         charged_when: "accepted";
         customer_cancel: "retained";
@@ -1302,6 +1324,8 @@ export interface Account {
     display_name: string;
     quota_tier: string;
     is_demo: boolean;
+    /** Present and true when a Millwork-provided model needs an approved managed quote first. */
+    managed_pool_quote_required?: boolean;
     quota: {
         executions: {
             limit: number;

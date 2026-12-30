@@ -15,7 +15,7 @@ The tree is a prepared export for the version in `package.json`, generated from
 the exact reviewed SDK build:
 
 - the closed export contains the closed set of compiled JavaScript and declaration
-  files, including `dist/cli.js` and every runtime module it imports, plus 15
+  files, including `dist/cli.js` and every runtime module it imports, plus 19
   maintained kit assets under `dist/kit/`;
 - source maps are excluded and map-reference comments are stripped because the
   private source tree is not published here;
@@ -25,8 +25,8 @@ the exact reviewed SDK build:
   aggregate digest formula;
 - package metadata exposes `millwork` at `dist/cli.js` and points `repository`
   at this exact publishing proxy;
-- the version is selected in `package.json`; immutable `0.1.0` through `0.1.3`, `0.1.5`,
-  `0.1.6`, `0.1.7`, `0.1.8`, `0.1.9`, `0.1.10`, `0.1.11`, `0.1.12`, `0.1.13`, `0.1.14`, `0.1.15`, `0.1.16`, `0.1.17`, `0.1.18`, `0.1.19`, `0.1.20` and `0.1.21` are never republished or altered, and `0.1.4` remains unused
+- the version is selected in `package.json`; `0.1.0` through `0.1.3` and `0.1.5`
+  through `0.1.26` are never republished or altered, and `0.1.4` remains unused
   because it was reserved by the release drill plan.
 
 Derivation and review evidence are retained privately.

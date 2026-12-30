@@ -23,7 +23,7 @@ export async function planByokChoice(templates, input, choose) {
     if (input.authScheme && input.sourceId !== "aws_bedrock")
         throw new Error("--auth-scheme requires --source-id aws_bedrock.");
     if (input.authScheme && !["api_key", "aws_sts_sigv4"].includes(input.authScheme))
-        throw new Error("Choose api_key or the advanced aws_sts_sigv4 method. No method was substituted.");
+        throw new Error("Use api_key for a new Amazon Bedrock connection. aws_sts_sigv4 identifies an existing connection that uses temporary AWS credentials.");
     const initial = await templates.plan({ template_id: "byok-open-model",
         ...(input.modelDeploymentId ? { model_deployment_id: input.modelDeploymentId } : {}) });
     const offerings = initial.byok_offerings ?? (initial.byok_source ? [initial.byok_source] : []);

@@ -1,3 +1,4 @@
+import { runCheckLabel } from "./checkSelection.js";
 const BUILTIN_BASELINE_VERIFIER_ID = "vrf_builtin_baseline";
 const UNAVAILABLE_REASONS = {
     authentication: "The check could not authenticate.",
@@ -18,6 +19,7 @@ const NO_EVALUATION_REASONS = {
     provider_price_wait_expired: "The updated provider budget wasn’t approved before the wait ended. Millwork returned the platform fee.",
     provider_insufficient_funds: "Add credits to your provider account or raise the key’s credit limit, then retry the same model.",
     arm_not_ready: "The selected model was not ready.",
+    verifier_definition_changed: "The check changed after this run was approved, so the run stopped. The changed check did not receive any output.",
     runtime_exceeded: "The run reached its runtime limit before evaluation.",
     cost_budget_exhausted: "The run reached its model-usage budget before evaluation.",
     fallback_exhausted: "Every eligible fallback ended before evaluation.",
@@ -164,11 +166,11 @@ export function runResultLines(receipt) {
     ]);
 }
 /** Exact task/check/policy facts shown before the customer approves a paid run. */
-export function runPreviewLines(request) {
+export function runPreviewLines(request, check) {
     const onEval = request.policy.on_eval ?? [];
     return [
         `Task: ${request.task.objective}`,
-        `Customer check: ${request.verifier_id ?? "none selected — built-in output presence only"}`,
+        `Customer check: ${check ? runCheckLabel(check) : request.verifier_id ?? "none selected — built-in output presence only"}`,
         `On-evaluation policy: ${onEval.length > 0 ? onEval.join(", ") : "none"}`,
     ];
 }
