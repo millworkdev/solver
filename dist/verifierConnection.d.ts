@@ -47,6 +47,11 @@ export type VerifierLifecycleOutcome = {
     next_action: null;
     connection: VerifierConnectionView;
 };
+export type PrivateKeyState = "open" | "closed" | "waiting" | "connected" | "completed" | "failed" | "replaced" | "unknown";
+/** What one connection read proves about the key of one private page. Anything
+ *  it does not prove is unknown. `rememberedHandle` is the key this setup is
+ *  already known to have saved. All clients share this rule and its case table. */
+export declare function privateKeyState(view: VerifierConnectionView, now: number, rememberedHandle?: string): PrivateKeyState;
 /** Secretless protected verifier lifecycle. Enter the key only on the private page. */
 export declare class VerifierConnection {
     private readonly http;
@@ -79,5 +84,4 @@ export declare class VerifierConnection {
     /** Explicit confirmation is required because disconnect is a write. */
     disconnect(verifierId: string, operationKey: string, requestKey: string, confirmed: boolean): Promise<VerifierLifecycleOutcome>;
     private safeInspect;
-    private classifyPromotion;
 }

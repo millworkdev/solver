@@ -26,6 +26,10 @@ below is run from that directory.
 | `existing-node-app.mjs` | Maintained existing-app route composition and runnable deployment example. |
 | `minimal-node-dock.mjs` | Small public Node server for learning the request and response boundary. |
 | `minimal-python-dock.py` | Small public Python server for learning the same boundary without Node. |
+| `millwork_output_check.py` | Maintained Python adapter with authenticated WSGI and ASGI entry points. |
+| `customer_score_check.py` | Customer-owned reference coverage example with a fixed acceptance threshold. |
+| `check_locally.py` | Tests Python fixtures through the authenticated adapter without a network call. |
+| `serve.py` | Runs a Python check using a local WSGI server or an existing ASGI server package. |
 | `DEPLOYMENT_RECIPE.md` | HTTPS deployment, measurement, key overlap/removal and recovery recipe. |
 
 ## Choose an example check
@@ -55,17 +59,45 @@ domain before deployment.
 so the endpoint runs the same rules you tested locally. Deploy the whole
 generated directory, including `selected-check.mjs` and the check it imports.
 
-The Python server is intentionally small and public. It demonstrates the wire
-shape, reserved probe and status behavior. Use `handler.mjs` for the maintained
-body, timeout and authenticated-access protections, or implement equivalent
-protections in the non-Node server you deploy.
+## Try the Python check
+
+Use Python 3.10 or later in the directory the CLI created. The Python check
+uses the standard library and runs independently of the Node recipe selector.
+
+```bash
+python3 check_locally.py --check customer_score_check.py --json
+```
+
+In this example, a shipping summary passes when it includes at least three
+of four reference terms (coverage ≥ 0.75). The application supplies the terms
+and threshold. A full stop, question mark or exclamation mark earns a quality
+score of 1, but punctuation cannot change the verdict. The cases include a
+pass with quality 0, a rejection with quality 1, attempts to override the
+policy and simulated failures.
+
+Use your own reference and threshold. A customer check that decides from a
+score or model judge must leave the deterministic declaration unset. Register
+a new version for a different threshold or judge model. Millwork cannot
+detect an unreported change at the same endpoint.
+
+To serve the example locally, set `MILLWORK_VERIFIER_KEYS` privately, then run
+`python3 serve.py --check customer_score_check.py --access authenticated`.
+For an existing app, mount `create_output_check_wsgi_app` or
+`create_output_check_asgi_app` from `millwork_output_check.py`, using your
+own HTTPS gateway. The separate `minimal-python-dock.py` is a public learning
+example without those protections.
 
 ## Candidate mapping
 
 - **Model output** arrives as a string. The adapter parses a JSON object or array
   string, treats other text as `{ "summary": "<text>" }` so an existing
-  quality function can score it, and fail-closes unparseable `{` / `[` text.
+  quality function can score it, and fail-closes `{` / `[` text that is
+  unparseable or repeats a field name, because a parser would keep only the
+  last value and your check would never see the others.
 - **Structured agent output** arrives as JSON. It is passed through unchanged.
+- Recipe C and the Python coverage example require one nonempty `summary` or
+  `text` field after normalization. They reject ambiguous or missing text.
+  Supply trusted references and policy in your application, outside the candidate.
 - The reserved registration probe, and a `solverapi_probe` key anywhere in the
   candidate before or after parsing, get `is_correct: false`,
   `quality_score: 0` without running your check.
@@ -132,8 +164,8 @@ many restart the app when a variable changes.
 | Your check throws / returns a non-`VerifierResult` | `500` `check_failed` / `check_result_invalid` |
 | Your check takes longer than 8 s | `504` `check_timeout` |
 
-Every non-`200` answer is `{ "error": … }` and never a verdict, so Millwork
-records a technical failure rather than a pass or a rejection. Error answers
+This adapter uses `200` for verdicts. Its errors return `{ "error": … }` without
+a verdict, so Millwork records a technical failure. Error answers
 never repeat your check's error message. Limits are adjustable with
 `limits: { maxBodyBytes, bodyReadTimeoutMs, checkTimeoutMs }`. The check
 deadline bounds waiting, not work: it cannot interrupt a synchronous loop.
@@ -179,7 +211,22 @@ it is rejected. Add `--json` for a machine-readable report. The exit status is
 `0` when every case passes, `1` when one fails and `2` when the run is refused
 before testing.
 
-The kit checks the request/result contract, endpoint access and timing.
+The overall `passed` flag still covers the full suite. Read the three entries
+in `assessments` to see which checks failed. Each has a `passed` flag and
+a `failed_cases` list. A case's own `assessments` show which of these checks
+applied and how each one turned out.
+
+| Assessment | What a pass means |
+|---|---|
+| `protocol` | On the reserved probe, chunked probe, plain text and labelled inputs expecting a verdict, the endpoint returned a valid result with HTTP 2xx within the time and size limits. |
+| `adapter_conventions` | The endpoint followed the adapter's stricter rules, including HTTP 200, a fixed negative probe, marker handling, access controls, local fault handling and identical results for model text and structured JSON. |
+| `labelled_cases` | Your examples got the expected verdicts or technical failures. The kit checks your expectations separately for each representation. |
+
+For example, an independent evaluator can return a valid result with HTTP
+201 and pass the protocol checks while failing the adapter's HTTP 200 rule.
+An empty 204 response fails the protocol check. A valid verdict can still
+disagree with a label.
+
 Every case must answer within the bound Millwork applies to it (3 s for
 probe-shaped requests, 10 s for an evaluation), measured from send to the
 last response byte, and within Millwork's 1 MiB response limit. A structured

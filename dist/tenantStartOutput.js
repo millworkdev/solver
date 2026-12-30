@@ -86,6 +86,11 @@ export function planCostSummary(plan) {
 }
 /** Agents hand over a safe application ID; never copy approval URLs to chat. */
 export function providerConsentAction(sourceId, authScheme, replacementName) {
+    if (replacementName && sourceId === "aws_bedrock" && authScheme === "aws_sts_sigv4")
+        return {
+            type: "temporary_aws_credential_entry",
+            detail: `Enter a fresh temporary AWS session for ${terminalText(replacementName)} on the private page. Millwork rechecks the saved inference profile before switching.`,
+        };
     if (replacementName)
         return { type: "private_api_key_entry", detail: `Enter only the new API key for ${terminalText(replacementName)} on the private page.` };
     if (sourceId === "openrouter")
@@ -94,9 +99,9 @@ export function providerConsentAction(sourceId, authScheme, replacementName) {
     if (sourceId === "aws_bedrock")
         return authScheme === "aws_sts_sigv4"
             ? { type: "temporary_aws_credential_entry",
-                detail: "This connection uses advanced STS authentication. Sign in to Millwork and add temporary AWS credentials, their actual expiration, region and exact inference profile on its secure setup page." }
+                detail: "This connection uses advanced STS authentication. Sign in to Millwork and add temporary AWS credentials, their actual expiration and source Region on its secure setup page." }
             : { type: "provider_api_key_entry",
-                detail: "Sign in to Millwork and add your Bedrock API key on its secure setup page. Region is optional and defaults to us-east-1. Millwork lists your available system profiles and matches the certified Bedrock model Millwork offers. Use a valid short- or long-term Bedrock API key. Do not put the key in this terminal or your coding assistant." };
+                detail: "Sign in to Millwork and add your Bedrock API key on its secure setup page. Region is optional and defaults to us-east-1. Millwork checks eligible profiles in your AWS account. Choose a profile if more than one matches. Use a valid short- or long-term Bedrock API key. Do not put the key in this terminal or your coding assistant." };
     const native = NATIVE_KEY_ACTIONS[String(sourceId)];
     if (native) {
         return { type: "provider_api_key_entry",

@@ -57,6 +57,21 @@ another task. To change models, read `millwork models list` and use the model
 key and deployment ID from one row. Review the provider, payer and any paid
 test before approving; a failed replacement preserves the prior selection.
 
+Name the output check for a run with `--verifier-id`. If you name none, the CLI
+with an organization key uses the check saved for your organization and shows it
+before you approve the run. If that check cannot be used, the run stops before submission and gives the
+reason. If none is saved, only the basic check runs: it confirms that output is
+present, not that it is correct. `--basic-check` chooses the basic check for one
+run. Direct SDK calls never read the saved check, so pass `verifier_id` yourself.
+
+`millwork run --execution-id <id> --json` returns `check_feedback` for that run.
+Report a pass only when `availability` is `available` and `is_correct` is `true`.
+
+Live runs by one organization member share that member's monthly allowance,
+whether they use a Millwork model or your own provider account. If a run returns
+`managed_pool_capacity_exhausted`, read its detail and the member's remaining
+allowance before you approve a smaller run or ask an owner to change the limit.
+
 `millwork --version --json` reports the installed version; `millwork docs`
 links to the current guides. Read [API, SDK and MCP](https://docs.getmillwork.dev/guides/api-sdk-mcp)
 for the available interfaces. A provider named in an example is not
@@ -143,6 +158,21 @@ To disconnect, call `solver.verifierConnection.disconnect(verifierId, operationK
 your caller has explicitly confirmed the action. Millwork stopping use of its
 key does not revoke it at your endpoint. A governed run still requires its own
 authorization and uses the registered `verifier_id`.
+
+## Move a saved model to your own provider account
+
+Connect and test the provider account first. Then name the tested deployment of
+the same model:
+
+```ts
+await solver.arms.update(armId, {
+  replacement_model_access: { model_deployment_id: deploymentId },
+}, { idempotencyKey });
+```
+
+For an account model your organization authorized, pass its
+`route_authority_id` instead. Millwork checks that the provider and model match
+before it switches the saved model.
 
 ## Status
 

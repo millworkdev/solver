@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { privateKeyState } from "./verifierConnection.js";
 function truthyCi(value) {
     return Boolean(value && !["0", "false"].includes(value.toLowerCase()));
 }
@@ -170,6 +171,8 @@ export async function submitVerifierIntake(input) {
 export const VERIFIER_LIFECYCLE_COMMANDS = new Set(["replace", "restore", "continue", "disconnect"]);
 export class VerifierLifecycleUsageError extends Error {
 }
+/** Said when a private page closed while it was still empty. */
+export const CLOSED_PAGE = "The private page for this setup no longer takes a key: it expired, or the connection changed.";
 const FAILURE_COPY = {
     authentication_failed: "Your endpoint did not accept the new key.",
     timeout: "Your endpoint did not answer in time.",
@@ -283,6 +286,14 @@ export async function runVerifierLifecycle(solver, command, args, io) {
     catch {
         throw new VerifierLifecycleUsageError("The key-entry URL is not the trusted customer-app verifier intake; no key was requested or sent.");
     }
+    // The private page of this operation is offered only while its record says
+    // that it still takes a key. Otherwise the record says what happened to it.
+    const now = io.now ?? Date.now;
+    const entryState = (view) => view === undefined ? "unknown" : privateKeyState(view, now());
+    const reportEntry = () => continuePending(solver, verifierId, ["--intent-id", key], io, operation);
+    // A repeated request can return a page that was already used or has closed.
+    if (flag(args, "--idempotency-key") !== undefined && entryState(await readBack(solver, verifierId, key)) !== "open")
+        return reportEntry();
     const acquired = await acquireVerifierKeyEntry({
         args,
         interactive: io.interactive,
@@ -300,17 +311,18 @@ export async function runVerifierLifecycle(solver, command, args, io) {
         err: io.err,
         recover: async () => {
             const view = await readBack(solver, verifierId, key);
-            if (unreadable(view))
-                return { kind: "unknown" };
+            const state = entryState(view);
             const pending = view?.pending_key;
-            const staged = lastOperation(view);
-            if (pending && staged?.kind === "stage" && staged.phase === "admitted" && staged.state.handle === pending.handle) {
+            if (state === "waiting" && pending) {
                 return { kind: "recovered", staged: { handle: pending.handle, captured_generation: pending.captured_generation } };
             }
-            return { kind: "pending" };
+            return { kind: state === "open" ? "pending" : "unknown" };
         },
     });
     if (acquired.kind === "resume") {
+        // Time passed at the terminal, so the page is read again before it is offered again.
+        if (io.interactive && entryState(await readBack(solver, verifierId, key)) !== "open")
+            return reportEntry();
         const next = intentContinueCommand(verifierId, key);
         report(io, {
             operation,
@@ -374,14 +386,14 @@ function reportNotApplicable(io, operation, verifierId, command, before) {
 async function recoverIntakeFailure(solver, verifierId, command, args, io, operation, operationKey, previousHandle, error) {
     if (error.mayHaveCommitted) {
         const recovered = await readBack(solver, verifierId, operationKey);
+        const state = recovered ? privateKeyState(recovered, (io.now ?? Date.now)()) : "unknown";
         const pending = recovered?.pending_key;
-        const staged = lastOperation(recovered);
-        if (pending
-            && staged?.kind === "stage"
-            && staged.phase === "admitted"
-            && staged.state.handle === pending.handle) {
+        if (state === "waiting" && pending) {
             return testAndReport(solver, verifierId, { handle: pending.handle, captured_generation: pending.captured_generation }, previousHandle, io, operation, operationKey);
         }
+        // An open page here can still be saving the key that was just sent.
+        if (state !== "open" && state !== "unknown")
+            return continuePending(solver, verifierId, ["--intent-id", operationKey], io, operation);
     }
     if (error.failure === "rate_limited") {
         const retryAfter = error.retryAfterSeconds;
@@ -572,7 +584,7 @@ function newAttempt(view, verifierId) {
         return { action: "new_replacement", command: `millwork verifier replace --verifier-id ${verifierId} --stop-days <30|90|180|365|0>` };
     if (view.status === "revoked" || view.status === "expired")
         return { action: "restore", command: `millwork verifier restore --verifier-id ${verifierId} --stop-days <30|90|180|365|0>` };
-    return { action: "connect", command: `millwork verifier connect --verifier-id ${verifierId}` };
+    return { action: "connect", command: `millwork verifier connect --verifier-id ${verifierId} --stop-days <30|90|180|365|0>` };
 }
 function reportUnknown(io, operation, verifierId, key, next, view) {
     report(io, { operation, state: "unknown", verifier_id: verifierId, operation_key: key, next_action: "resume", next, connection: view ?? null }, [
@@ -611,18 +623,29 @@ async function continuePending(solver, verifierId, args, io, operation) {
     // A resumed operation that already committed is reported, never repeated.
     if (committed)
         return reportPromoted(io, operation, verifierId, key, committed.handle, committed.replacedHandle, view);
-    if (unreadable(view))
-        return reportUnknown(io, operation, verifierId, key, continueCommand(verifierId, key, flag(args, "--handle") ?? null), view);
+    const byIntent = flag(args, "--intent-id") !== undefined;
+    const state = byIntent && view ? privateKeyState(view, (io.now ?? Date.now)(), flag(args, "--handle")) : "unknown";
+    if (unreadable(view) || (byIntent && state === "unknown")) {
+        return reportUnknown(io, operation, verifierId, key, byIntent ? intentContinueCommand(verifierId, key) : continueCommand(verifierId, key, flag(args, "--handle") ?? null), view);
+    }
     const current = view;
     // The key this operation names: the one entered for its intent, or the
     // one a previous command printed. Never whichever key happens to be waiting.
     const last = lastOperation(current);
     const entered = last?.kind === "stage" && typeof last.state.handle === "string" ? last.state.handle : null;
     const intendedHandle = flag(args, "--handle") ?? entered;
-    if (flag(args, "--intent-id") !== undefined && !intendedHandle) {
+    if (state === "closed") {
+        const next = newAttempt(current, verifierId);
+        report(io, { operation, state: "action_required", verifier_id: verifierId, operation_key: key, next_action: next.action, next: next.command, connection: current }, [CLOSED_PAGE, "Start again with:", next.command]);
+        return 2;
+    }
+    if (state === "open") {
         report(io, { operation, state: "action_required", verifier_id: verifierId, operation_key: key, next_action: "enter_key", connection: current }, ["No key has been entered for this setup yet. Enter it on the private page first, then run this command again."]);
         return 2;
     }
+    // The key of this operation can have been tested by another client.
+    if (intendedHandle && currentlyInUse(current, intendedHandle))
+        return reportPromoted(io, operation, verifierId, key, intendedHandle, null, current);
     const pending = current.pending_key ?? null;
     if (pending && intendedHandle && pending.handle !== intendedHandle) {
         report(io, { operation, state: "changed", verifier_id: verifierId, operation_key: key, connection: current }, [

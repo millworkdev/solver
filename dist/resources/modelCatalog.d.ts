@@ -1,5 +1,16 @@
 import type { HttpClient } from "../httpClient.js";
 import type { ModelCatalog, ModelDefinitionListing, TestedByokQuote, NamedVerifierQuote, NamedVerifierQuoteRequest } from "../types.js";
+/** Name a check with both fields or neither: the price approval then covers that exact check. */
+type TestedByokQuoteRequest = {
+    model_deployment_id: string;
+    provider_usage_budget_usd: number;
+} & ({
+    verifier_id: string;
+    verifier_hash: string;
+} | {
+    verifier_id?: undefined;
+    verifier_hash?: undefined;
+});
 /**
  * Curated model discovery. `definitions()` lists publisher-true model
  * identity records (metadata only -- never usable supply by itself);
@@ -13,9 +24,7 @@ export declare class ModelCatalogResource {
     definitions(): Promise<ModelDefinitionListing>;
     /** Commercial consent only; the server rechecks route eligibility at admission. */
     quote(input: NamedVerifierQuoteRequest): Promise<NamedVerifierQuote>;
-    quote(input: {
-        model_deployment_id: string;
-        provider_usage_budget_usd: number;
-    }): Promise<TestedByokQuote>;
+    quote(input: TestedByokQuoteRequest): Promise<TestedByokQuote>;
     get(): Promise<ModelCatalog>;
 }
+export {};

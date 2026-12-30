@@ -302,6 +302,7 @@ export interface AnthropicBoundEvidence {
     input_usd_per_token: string;
     output_usd_per_token: string;
     request_usd: string;
+    account_scope_digest?: string;
 }
 export type ByokUsageField = "prompt_tokens" | "completion_tokens" | "uncached_prompt_tokens" | "visible_completion_tokens" | "completion_tokens_details.reasoning_tokens" | "prompt_tokens_details.cached_tokens" | "prompt_tokens_details.cache_write_tokens" | "request";
 export interface ByokClassEvidence {
@@ -703,6 +704,7 @@ export interface AnthropicInventoryDetails {
     deprecated_at: string | null;
     retires_at: string | null;
     model_line: string | null;
+    account_scope_digest?: string;
     capabilities: {
         thinking_supported: boolean | null;
         thinking_types: Record<string, boolean | null> | null;

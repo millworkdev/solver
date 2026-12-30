@@ -58,9 +58,37 @@ export function containsProbeMarker(value) {
 }
 
 /**
+ * True when an object in this JSON text names the same field twice.
+ * JSON.parse keeps only the last value, so the check would never see the
+ * others. Names are compared after decoding: `te\u0078t` is `text`.
+ * Expects text that JSON.parse has already accepted.
+ */
+function repeatsAField(jsonText) {
+  const openObjects = [];
+  for (let index = 0; index < jsonText.length; index += 1) {
+    const character = jsonText[index];
+    if (character === "{") openObjects.push(new Set());
+    else if (character === "}") openObjects.pop();
+    else if (character === '"') {
+      const start = index;
+      for (index += 1; jsonText[index] !== '"'; index += 1) if (jsonText[index] === "\\") index += 1;
+      let next = index + 1;
+      while (" \t\n\r".includes(jsonText[next] ?? ".")) next += 1;
+      // In valid JSON only a field name is followed by a colon.
+      if (jsonText[next] !== ":") continue;
+      const name = JSON.parse(jsonText.slice(start, index + 1));
+      const names = openObjects.at(-1);
+      if (names.has(name)) return true;
+      names.add(name);
+    }
+  }
+  return false;
+}
+
+/**
  * Model arms deliver a text candidate. Agent arms may deliver structured
  * JSON. Parse a JSON object/array string; treat other text as `{ summary }`;
- * fail closed on an unparseable `{` or `[` payload.
+ * fail closed on a `{` or `[` payload that is unparseable or repeats a field.
  *
  * @param {unknown} candidate
  * @returns {{ ok: true, candidate: unknown } | { ok: false }}
@@ -72,7 +100,8 @@ export function normalizeOutputCheckCandidate(candidate) {
   const trimmed = candidate.trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
-      return { ok: true, candidate: JSON.parse(trimmed) };
+      const parsed = JSON.parse(trimmed);
+      return repeatsAField(trimmed) ? { ok: false } : { ok: true, candidate: parsed };
     } catch {
       return { ok: false };
     }
@@ -101,8 +130,9 @@ const FAIL_CLOSED_RESULT = Object.freeze({ is_correct: false, quality_score: 0 }
 
 /**
  * Decides, before any customer code runs, whether a candidate gets a fixed
- * fail-closed verdict (unparseable JSON-looking text, the reserved probe, or
- * a probe marker anywhere after parsing) or goes to the check.
+ * fail-closed verdict (JSON-looking text that is unparseable or repeats a
+ * field, the reserved probe, or a probe marker anywhere after parsing) or goes
+ * to the check.
  */
 function classifyCandidate(candidate) {
   const normalized = normalizeOutputCheckCandidate(candidate);

@@ -8,7 +8,7 @@ import { Solver } from "./client.js";
 import { DEFAULT_API_BASE_URL, resolveDiscoveryCommand, safeBaseUrl } from "./cliDiscovery.js";
 import { cliApiError, safeErrorText } from "./cliGuidance.js";
 import { SolverApiError, SolverApiNetworkError } from "./errors.js";
-import { createRunReplayKey, hostOneRunApprovalRequest, readHostOneRunApproval, previewRunRequest, RunAdmissionError, RunAdmissionStore, assertTestedByokFunding, testedByokRunConsent, namedVerifierQuoteInput, checkedNamedVerifierQuote, requireCurrentNamedVerifierApproval, inventoryRunConsent, settledReceiptCharge, TestedByokPrecheckError, testedByokPrecheckDocument, MANAGED_POOL_QUOTE_REQUIRED, managedPoolQuoteRequiredDocument, } from "./runAdmission.js";
+import { createRunReplayKey, hostOneRunApprovalRequest, readHostOneRunApproval, previewRunRequest, RunAdmissionError, RunAdmissionStore, assertTestedByokFunding, testedByokRunConsent, namedVerifierQuoteInput, checkedNamedVerifierQuote, requireCurrentNamedVerifierApproval, inventoryRunConsent, settledReceiptCharge, TestedByokPrecheckError, testedByokPrecheckDocument, MANAGED_POOL_QUOTE_REQUIRED, managedPoolQuoteRequiredDocument, replayWindowClosedDocument, } from "./runAdmission.js";
 import { resolveRunAuthorizationBoundary, unsupportedRunBoundaryReport, } from "./runAuthorizationBoundary.js";
 import { claimSetupRecovery, loadSetupRecovery, setupRequestHash, setupRecoveryCommand, SetupRecoveryStorageError } from "./cliSetupRecovery.js";
 import { bootstrapOrganizationKey, bootstrapOrganizationKeyInTerminal, loadStoredOrganizationKey } from "./cliOrganizationKeyBootstrap.js";
@@ -26,10 +26,14 @@ import { resolveTopLevelHelp, USAGE_LINE } from "./cliHelp.js";
 import { resolveCustomerReadCommand, runCustomerReadCommand } from "./cliCustomerReads.js";
 import { resolveInventoryCommand, runInventoryCommand, inventoryCommandReadOnly, readInventoryRunApproval } from "./cliInventory.js";
 import { resolveSelectedChecksCommand, runSelectedChecksCommand, selectedChecksFailure, selectedChecksPaidRefusal } from "./cliSelectedChecks.js";
+import { checkFeedbackFromReceipt } from "./checkFeedback.js";
+import { checkUnavailableDocument, runCheckFields, settleRunCheck } from "./checkSelection.js";
+import { HttpClient } from "./httpClient.js";
 import { runPreviewLines, runResultLines } from "./runResultOutput.js";
 import { ModelAddPolicyError, modelAddOperationKey, normalizeModelAddRequest, } from "./modelAddPolicy.js";
 import { applicationSummary, receiptCostLines, readySetupRecovery, newSetupPlanOutput, browserHandoff, liveProofCostSummary, planCostSummary, readCreditSummary, tenantStartVerificationOnward, TENANT_START_OUTPUT_VERSION, tenantStartIsInteractive, terminalText } from "./tenantStartOutput.js";
-import { acquireVerifierKeyEntry, submitVerifierIntake, trustedVerifierIntakeUrl, VERIFIER_LIFECYCLE_COMMANDS, VerifierIntakeError, VerifierLifecycleUsageError, runVerifierLifecycle, } from "./verifierLifecycleCli.js";
+import { acquireVerifierKeyEntry, CLOSED_PAGE, submitVerifierIntake, trustedVerifierIntakeUrl, VERIFIER_LIFECYCLE_COMMANDS, VerifierIntakeError, VerifierLifecycleUsageError, runVerifierLifecycle, } from "./verifierLifecycleCli.js";
+import { privateKeyState } from "./verifierConnection.js";
 const cliArgs = process.argv.slice(2);
 const interactive = tenantStartIsInteractive(cliArgs, Boolean(input.isTTY), Boolean(output.isTTY));
 let writtenFiles;
@@ -177,14 +181,18 @@ function retainSetupRecovery(record) {
     setupRecoveryRecord = record;
     freshApplicationKey = record.application_key;
 }
+/** True when the server may have done the work although no usable answer came back. */
+function answerWasLost(error) {
+    return error instanceof SolverApiNetworkError
+        || (error instanceof SolverApiError && (!Number.isFinite(error.status) || error.status >= 500 || error.status === 408 || error.status === 429));
+}
 function emitRecoveryFailure(error, qualification) {
     if (!setupRecoveryRecord)
         return;
     const problem = error instanceof SolverApiError && typeof error.type !== "string" ? null : cliApiError(error);
     // A missing response can be recovered with the identical approved request.
     // A definite refusal or local blocker must be inspected before any new apply.
-    const uncertain = !qualification && (error === undefined || error instanceof SolverApiNetworkError
-        || (error instanceof SolverApiError && (!Number.isFinite(error.status) || error.status >= 500 || error.status === 408 || error.status === 429)));
+    const uncertain = !qualification && (error === undefined || answerWasLost(error));
     const command = uncertain ? setupRecoveryCommand(setupRecoveryRecord)
         : ["millwork", "tenant", "show", "--template", setupRecoveryRecord.request.template_id,
             "--idempotency-key", setupRecoveryRecord.application_key, "--json"];
@@ -620,21 +628,25 @@ async function resolveAccessMode(args) {
     const managed = await confirm("Does this check require an adapter credential Millwork will hold? [y/N] ");
     return managed ? "managed" : "public";
 }
-function parseVerifierDataClass(args) {
-    const dataClass = (flagValue(args, "--data-class") ?? "public");
+/** A connected check can judge public and sandbox output unless one class was
+ * chosen. Internal data is never assumed. */
+function verifierDataClasses(args) {
+    const dataClass = flagValue(args, "--data-class");
+    if (dataClass === undefined)
+        return ["public", "sandbox"];
     if (!new Set(["public", "sandbox", "tenant_internal"]).has(dataClass)) {
         throw new InspectionUsageError("--data-class must be public, sandbox, or tenant_internal");
     }
-    return dataClass;
+    return [dataClass];
 }
 async function registerEndpointVerifier(solver, args, endpoint, authRef, operationKeyPrefix = "verifier-register", operationKeyMaterial = `${authRef}\0${endpoint}`) {
-    const dataClass = parseVerifierDataClass(args);
+    const inputDataClasses = verifierDataClasses(args);
     return solver.verifiers.create({
         display_name: flagValue(args, "--name") ?? "Millwork verifier",
         version: flagValue(args, "--version") ?? "1",
         kind: "endpoint",
         endpoint: { url: endpoint, auth_ref: authRef },
-        input_data_classes: [dataClass],
+        input_data_classes: inputDataClasses,
         scoring: { correctness: "boolean_anchors", quality: "scalar_0_1" },
         ...(hasFlag(args, "--declare-deterministic")
             ? { correctness_declaration: { method: "deterministic" } }
@@ -737,10 +749,49 @@ async function runPublicVerifierConnect(solver, args) {
     }
     await continueConnectedVerifierRun(solver, args, verifierId, connection);
 }
+/** The flags of `verifier connect` that belong to the run it continues into. */
+function connectedRunFlags(args) {
+    return [
+        ...["--preset", "--arm-id", "--max-cost-usd", "--max-runtime-s", "--data-class"].flatMap((name) => {
+            const value = flagValue(args, name);
+            return value === undefined ? [] : [name, value];
+        }),
+        ...(hasFlag(args, "--json") ? ["--json"] : []),
+    ];
+}
+const continuesIntoRun = (args) => flagValue(args, "--objective") !== undefined && !hasFlag(args, "--connect-only");
+/** Keeps the requested run when connecting has to stop and resume. */
+function withConnectedRun(command, args) {
+    return continuesIntoRun(args)
+        ? [command, ...["--objective", flagValue(args, "--objective"), ...connectedRunFlags(args)].map(shellQuote)].join(" ")
+        : command;
+}
+/** True when the run after connecting would stop for a managed quote. A failed
+ * read answers false: the run makes the same check before it submits. */
+async function connectedRunNeedsManagedQuote(solver, args) {
+    try {
+        if ((await solver.account.get()).managed_pool_quote_required !== true)
+            return false;
+        const armId = flagValue(args, "--arm-id") ?? (await solver.tenantTemplates.current())?.managed_arm_id;
+        if (!armId)
+            return false;
+        const [arm, catalog] = await Promise.all([solver.arms.get(armId), solver.modelCatalog.get()]);
+        return catalog.models.some(row => row.deployment.model_deployment_id === arm.model_deployment_id
+            && row.connection.access_lane === "millwork_pool");
+    }
+    catch {
+        return false;
+    }
+}
 async function continueConnectedVerifierRun(solver, args, verifierId, connection) {
     let objective = flagValue(args, "--objective");
     if (!objective) {
         if (interactive) {
+            if (await connectedRunNeedsManagedQuote(solver, args)) {
+                const refusal = managedPoolQuoteRequiredDocument();
+                process.stdout.write(`Check connected. No run started.\n${refusal.detail}\n${refusal.next_action.detail}\n`);
+                return;
+            }
             objective = await promptLine("What should the first run do? (Enter to stop after connecting): ");
             if (!objective) {
                 process.stdout.write("Check connected. No run started.\n");
@@ -767,12 +818,8 @@ async function continueConnectedVerifierRun(solver, args, verifierId, connection
         "run",
         "--verifier-id", verifierId,
         "--objective", objective,
-        ...(suppliedPreset ?? currentPreset ? ["--preset", (suppliedPreset ?? currentPreset)] : []),
-        ...(flagValue(args, "--arm-id") ? ["--arm-id", flagValue(args, "--arm-id")] : []),
-        ...(flagValue(args, "--max-cost-usd") ? ["--max-cost-usd", flagValue(args, "--max-cost-usd")] : []),
-        ...(flagValue(args, "--max-runtime-s") ? ["--max-runtime-s", flagValue(args, "--max-runtime-s")] : []),
-        ...(flagValue(args, "--data-class") ? ["--data-class", flagValue(args, "--data-class")] : []),
-        ...(hasFlag(args, "--json") ? ["--json"] : []),
+        ...(currentPreset ? ["--preset", currentPreset] : []),
+        ...connectedRunFlags(args),
     ], { connection });
 }
 function connectionStatusLabel(status) {
@@ -942,18 +989,12 @@ async function runVerifierConnect(solver, args) {
     const resumeIntentId = flagValue(args, "--intent-id");
     if (!verifierId && !endpoint && !resumeIntentId)
         throw new InspectionUsageError("verifier connect requires --verifier-id, --endpoint, or --intent-id");
+    const suppliedKey = flagValue(args, "--idempotency-key");
+    const registers = !verifierId && Boolean(endpoint);
     if (!verifierId && endpoint) {
-        const dataClass = (flagValue(args, "--data-class") ?? "public");
-        const created = await solver.verifiers.create({
-            display_name: flagValue(args, "--name") ?? "Millwork verifier",
-            version: flagValue(args, "--version") ?? "1",
-            kind: "endpoint",
-            endpoint: { url: endpoint, auth_ref: "" },
-            input_data_classes: [dataClass],
-            scoring: { correctness: "boolean_anchors", quality: "scalar_0_1" },
-        }, { idempotencyKey: flagValue(args, "--idempotency-key")
-                ?? await defaultRequestKey(solver, `verifier-connect:${createHash("sha256").update(endpoint).digest("hex")}`) });
-        verifierId = created.verifier_id;
+        // The endpoint answers this first call without its key, so a protected
+        // check is not ready yet. The key test below decides.
+        verifierId = (await registerEndpointVerifier(solver, args, endpoint, "", "verifier-connect", endpoint)).verifier_id;
     }
     if (!verifierId)
         throw new InspectionUsageError("verifier connect resume requires --verifier-id with --intent-id");
@@ -961,22 +1002,54 @@ async function runVerifierConnect(solver, args) {
         throw new InspectionUsageError("--open-browser and --no-browser cannot be used together");
     }
     const stopChoice = resumeIntentId ? undefined : await verifierStopChoice(args);
-    const intent = resumeIntentId
-        ? {
-            continue_url: "",
-            intent_id: resumeIntentId,
-            origin: "",
-            expires_at: "",
-        }
-        : await solver.verifierConnection.createIntent(verifierId, stopChoice, {
-            idempotencyKey: flagValue(args, "--idempotency-key"),
+    // The same key returns the same private page, so a lost answer can be asked
+    // for again. A registration in this command already used the supplied key.
+    const entryKey = suppliedKey === undefined ? `verifier-key-entry-${randomUUID()}`
+        : registers ? `${suppliedKey}:key-entry` : suppliedKey;
+    let intent;
+    try {
+        intent = resumeIntentId
+            ? { continue_url: "", intent_id: resumeIntentId, origin: "", expires_at: "" }
+            : await solver.verifierConnection.createIntent(verifierId, stopChoice, { idempotencyKey: entryKey });
+    }
+    catch (error) {
+        if (!answerWasLost(error))
+            throw error;
+        emitVerifierConnectProblem(verifierId, {
+            state: "unknown", nextAction: "repeat_same_request",
+            reason: "Millwork's answer was lost before the private key page could be shown. No key was sent. Get the same page with:",
+            next: withConnectedRun(`${newVerifierIntentCommand(verifierId, stopChoice)} --idempotency-key ${shellQuote(entryKey)}`, args),
         });
-    const resumed = resumeIntentId
+        process.exitCode = 2;
+        return;
+    }
+    // A repeated request can name a page whose key was already entered.
+    const repeated = !resumeIntentId && suppliedKey !== undefined;
+    const resumed = resumeIntentId || repeated
         ? await recoverStagedVerifierIntake(solver, verifierId, intent.intent_id)
         : undefined;
-    let staged = resumed?.kind === "recovered" ? resumed.staged : undefined;
-    if (resumeIntentId && resumed?.kind !== "recovered") {
-        if (resumed?.kind === "not_entered") {
+    /** The page of this setup is not offered again. Says why, and what to do. */
+    const reportSetup = (kind) => {
+        const restart = stopChoice ? "Start again with:" : "Start again with verifier connect --verifier-id and a stop date.";
+        const startNew = stopChoice ? withConnectedRun(newVerifierIntentCommand(verifierId, stopChoice), args) : undefined;
+        if (kind === "test_failed") {
+            emitVerifierConnectProblem(verifierId, {
+                state: "refused", nextAction: "start_new_intent", next: startNew,
+                reason: `The key entered for this setup did not pass its test, and Millwork does not use it. Correct the endpoint or key. ${restart}`,
+            });
+        }
+        else if (kind === "key_gone") {
+            emitVerifierConnectProblem(verifierId, {
+                state: "action_required", nextAction: "start_new_intent", next: startNew,
+                reason: `The key entered for this setup is not in use and no longer waiting for its test. It was not tested in time, or another key took its place. ${restart}`,
+            });
+        }
+        else if (kind === "entry_closed") {
+            emitVerifierConnectProblem(verifierId, {
+                state: "action_required", nextAction: "start_new_intent", next: startNew, reason: `${CLOSED_PAGE} ${restart}`,
+            });
+        }
+        else if (kind === "not_entered") {
             emitVerifierConnectProblem(verifierId, {
                 state: "action_required",
                 nextAction: "enter_key",
@@ -988,17 +1061,21 @@ async function runVerifierConnect(solver, args) {
                 state: "unknown",
                 nextAction: "wait_then_recover_same_intent",
                 reason: "We could not confirm whether the key was saved. Do not enter it again. Wait, then continue this setup:",
-                next: verifierIntentRecoveryCommand(verifierId, intent.intent_id),
+                next: withConnectedRun(verifierIntentRecoveryCommand(verifierId, intent.intent_id), args),
             });
         }
-        process.exitCode = 2;
-        return;
-    }
-    if (!staged) {
+        process.exitCode = kind === "test_failed" ? 1 : 2;
+    };
+    let staged = resumed?.kind === "recovered" ? resumed.staged : undefined;
+    let promoted = resumed?.kind === "promoted";
+    // An empty page is shown again only to the request that opened it.
+    if (resumed && !staged && !promoted && !(repeated && resumed.kind === "not_entered"))
+        return reportSetup(resumed.kind);
+    if (!staged && !promoted) {
         let continueUrl;
         try {
             continueUrl = trustedVerifierIntakeUrl(intent.continue_url, process.env.CUSTOMER_APP_ORIGIN
-                ?? ("intake_origin" in intent ? intent.intake_origin : undefined)
+                ?? intent.intake_origin
                 ?? new URL(process.env.SOLVERAPI_BASE_URL ?? DEFAULT_API_BASE_URL).origin);
         }
         catch {
@@ -1020,20 +1097,32 @@ async function runVerifierConnect(solver, args) {
             expiresAt: intent.expires_at,
             existingSecret: process.env.VERIFIER_CONNECTION_SECRET,
             readSecret: readMutedVerifierSecret,
-            recover: () => recoverStagedVerifierIntake(solver, verifierId, intent.intent_id).then((result) => result.kind === "not_entered" ? { kind: "pending" } : result),
+            recover: () => recoverStagedVerifierIntake(solver, verifierId, intent.intent_id).then((result) => result.kind === "not_entered" ? { kind: "pending" }
+                : result.kind === "recovered" ? result : { kind: "unknown" }),
             openBrowser: openConsentBrowser,
             out: (text) => process.stdout.write(text),
             err: (text) => process.stderr.write(text),
         });
         if (acquired.kind === "staged")
             staged = acquired.staged;
-        if (!staged && acquired.kind === "resume") {
-            emitVerifierConnectResume(verifierId, intent);
+        // Time passed at the terminal, and another client can have used the page
+        // meanwhile. Only its record says whether it can be offered again.
+        const ended = acquired.kind === "resume" && interactive
+            ? await recoverStagedVerifierIntake(solver, verifierId, intent.intent_id) : undefined;
+        if (ended?.kind === "recovered")
+            staged = ended.staged;
+        promoted = ended?.kind === "promoted";
+        if (!staged && !promoted && acquired.kind === "resume") {
+            if (ended && ended.kind !== "not_entered")
+                return reportSetup(ended.kind);
+            emitVerifierConnectResume(verifierId, intent, continuesIntoRun(args)
+                ? withConnectedRun(verifierIntentRecoveryCommand(verifierId, intent.intent_id), args)
+                : verifierConnectContinueCommand(verifierId, intent.intent_id));
             process.exitCode = 2;
             return;
         }
         const secret = acquired.kind === "secret" ? acquired.secret : undefined;
-        if (!staged)
+        if (!staged && !promoted)
             try {
                 staged = await submitVerifierIntake({
                     url: continueUrl,
@@ -1048,10 +1137,13 @@ async function runVerifierConnect(solver, args) {
                     ? await recoverStagedVerifierIntake(solver, verifierId, intent.intent_id)
                     : undefined;
                 staged = recovered?.kind === "recovered" ? recovered.staged : undefined;
-                if (!staged) {
+                promoted = recovered?.kind === "promoted";
+                if (recovered?.kind === "test_failed" || recovered?.kind === "key_gone" || recovered?.kind === "entry_closed")
+                    return reportSetup(recovered.kind);
+                if (!staged && !promoted) {
                     if (error.failure === "rate_limited") {
                         const wait = error.retryAfterSeconds;
-                        const next = stopChoice === undefined ? undefined : newVerifierIntentCommand(verifierId, stopChoice);
+                        const next = stopChoice === undefined ? undefined : withConnectedRun(newVerifierIntentCommand(verifierId, stopChoice), args);
                         emitVerifierConnectProblem(verifierId, {
                             state: "retry_required",
                             nextAction: next ? "start_new_intent" : "choose_stop_period_then_start_new_intent",
@@ -1070,7 +1162,7 @@ async function runVerifierConnect(solver, args) {
                         });
                     }
                     else if (error.failure === "authentication_refused") {
-                        const next = stopChoice === undefined ? undefined : newVerifierIntentCommand(verifierId, stopChoice);
+                        const next = stopChoice === undefined ? undefined : withConnectedRun(newVerifierIntentCommand(verifierId, stopChoice), args);
                         emitVerifierConnectProblem(verifierId, {
                             state: "refused",
                             nextAction: next ? "start_new_intent" : "choose_stop_period_then_start_new_intent",
@@ -1081,7 +1173,7 @@ async function runVerifierConnect(solver, args) {
                         });
                     }
                     else if (error.failure === "request_refused") {
-                        const next = stopChoice === undefined ? undefined : newVerifierIntentCommand(verifierId, stopChoice);
+                        const next = stopChoice === undefined ? undefined : withConnectedRun(newVerifierIntentCommand(verifierId, stopChoice), args);
                         emitVerifierConnectProblem(verifierId, {
                             state: "refused",
                             nextAction: next ? "start_new_intent" : "choose_stop_period_then_start_new_intent",
@@ -1096,7 +1188,7 @@ async function runVerifierConnect(solver, args) {
                             state: "unknown",
                             nextAction: "recover_same_intent",
                             reason: "We could not confirm whether the key was saved. Do not enter it again. Wait, then continue this setup:",
-                            next: verifierIntentRecoveryCommand(verifierId, intent.intent_id),
+                            next: withConnectedRun(verifierIntentRecoveryCommand(verifierId, intent.intent_id), args),
                         });
                     }
                     process.exitCode = 2;
@@ -1104,22 +1196,54 @@ async function runVerifierConnect(solver, args) {
                 }
             }
     }
-    await solver.verifierConnection.testAndPromote(verifierId, {
-        handle: staged.handle,
-        captured_generation: staged.captured_generation,
-    });
+    if (staged)
+        try {
+            // The entry names the one test of its key, so a repeat finishes that test
+            // instead of starting another. Each request still has its own key.
+            await solver.verifierConnection.testAndPromote(verifierId, {
+                handle: staged.handle,
+                captured_generation: staged.captured_generation,
+            }, { operationKey: intent.intent_id, idempotencyKey: `${intent.intent_id}.attempt-${randomUUID()}` });
+        }
+        catch (error) {
+            // The record decides. A lost answer to a test that passed is a connection.
+            const recorded = await recoverStagedVerifierIntake(solver, verifierId, intent.intent_id);
+            if (recorded.kind !== "promoted") {
+                if (!answerWasLost(error) || recorded.kind === "test_failed")
+                    throw error;
+                emitVerifierConnectProblem(verifierId, {
+                    state: "unknown", nextAction: "recover_same_intent",
+                    reason: "The key was entered, but Millwork's answer to its test was lost. Do not enter it again. Finish this setup with:",
+                    next: withConnectedRun(verifierIntentRecoveryCommand(verifierId, intent.intent_id), args),
+                });
+                process.exitCode = 2;
+                return;
+            }
+        }
     const connection = await solver.verifierConnection.inspect(verifierId);
     if (interactive) {
         const stop = connectionStopLine(connection) ?? "No Millwork stop date.";
-        process.stdout.write(`Verifier ${terminalText(verifierId)} connected. ${stop}\n`);
+        // A finished setup can have been disconnected since.
+        process.stdout.write(connection.status === "active"
+            ? `Verifier ${terminalText(verifierId)} connected. ${stop}\n`
+            : `Verifier ${terminalText(verifierId)} is not connected now. Current state: ${terminalText(connection.status)}.\n`);
+        if (connection.status !== "active")
+            process.exitCode = 1;
     }
-    else
-        emitJson({ operation: "verifier_connect", verifier_id: verifierId, ...connection });
-    if (interactive && !hasFlag(args, "--connect-only")) {
-        await continueConnectedVerifierRun(solver, args, verifierId, {
-            access: "managed", verifier_id: verifierId, ...connection,
-        });
+    // JSON callers get one document: the run's, which carries the connection, or
+    // the connection alone when no run was asked for or the key is not in use.
+    const startsRun = connection.status === "active"
+        && (interactive ? !hasFlag(args, "--connect-only") : continuesIntoRun(args));
+    if (!startsRun) {
+        if (!interactive)
+            emitJson({ operation: "verifier_connect", verifier_id: verifierId, ...connection });
+        if (continuesIntoRun(args))
+            process.exitCode = 1;
+        return;
     }
+    await continueConnectedVerifierRun(solver, args, verifierId, {
+        access: "managed", verifier_id: verifierId, ...connection,
+    });
 }
 /**
  * The command that finishes an entered key is `verifier continue`: it reads
@@ -1130,6 +1254,10 @@ async function runVerifierConnect(solver, args) {
 function verifierConnectContinueCommand(verifierId, intentId) {
     return `millwork verifier continue --verifier-id ${verifierId} --intent-id ${intentId}`;
 }
+const INTAKE_RESULT = {
+    waiting: "unknown", connected: "promoted", completed: "promoted", failed: "test_failed", replaced: "key_gone",
+    open: "not_entered", closed: "entry_closed", unknown: "unknown",
+};
 async function recoverStagedVerifierIntake(solver, verifierId, intentId) {
     let recovered;
     try {
@@ -1138,25 +1266,11 @@ async function recoverStagedVerifierIntake(solver, verifierId, intentId) {
     catch {
         return { kind: "unknown" };
     }
+    const state = privateKeyState(recovered, Date.now());
     const pending = recovered.pending_key;
-    const last = recovered.last_operation;
-    const projectionAck = recovered.projection_ack;
-    if (recovered.status === "unknown"
-        || projectionAck === "unknown"
-        || !Object.prototype.hasOwnProperty.call(recovered, "last_operation"))
-        return { kind: "unknown" };
-    if (!last)
-        return { kind: "not_entered" };
-    if (!pending
-        || last.status !== undefined
-        || last.kind !== "stage"
-        || last.phase !== "admitted"
-        || last.resulting_state?.handle !== pending.handle)
-        return { kind: "unknown" };
-    return {
-        kind: "recovered",
-        staged: { handle: pending.handle, captured_generation: pending.captured_generation },
-    };
+    return state === "waiting" && pending
+        ? { kind: "recovered", staged: { handle: pending.handle, captured_generation: pending.captured_generation } }
+        : { kind: INTAKE_RESULT[state] };
 }
 function verifierIntentRecoveryCommand(verifierId, intentId) {
     return `millwork verifier connect --verifier-id ${verifierId} --intent-id ${intentId}`;
@@ -1184,14 +1298,12 @@ function emitVerifierConnectProblem(verifierId, problem) {
         ...(problem.retryAfterSeconds === undefined ? {} : { retry_after_seconds: problem.retryAfterSeconds }),
     });
 }
-function emitVerifierConnectResume(verifierId, intent, reason) {
+function emitVerifierConnectResume(verifierId, intent, finishCommand) {
     if (interactive) {
-        if (reason)
-            process.stderr.write(`${reason}\n`);
         process.stdout.write(`Open this page to enter the verifier key: ${intent.continue_url}\n`);
         if (intent.origin)
             process.stdout.write(`Destination origin: ${intent.origin}\n`);
-        process.stdout.write(`Finish with: ${verifierConnectContinueCommand(verifierId, intent.intent_id)}\n`);
+        process.stdout.write(`Finish with: ${finishCommand}\n`);
         return;
     }
     emitJson({
@@ -1202,8 +1314,7 @@ function emitVerifierConnectResume(verifierId, intent, reason) {
         intent_id: intent.intent_id,
         origin: intent.origin,
         expires_at: intent.expires_at,
-        next_action: verifierConnectContinueCommand(verifierId, intent.intent_id),
-        ...(reason ? { reason } : {}),
+        next_action: finishCommand,
     });
 }
 async function readLineUnmuted() {
@@ -1292,6 +1403,10 @@ function printProviderKeyWait(execution) {
         : "Open the run in the dashboard to review the updated price.";
     process.stdout.write(`Execution ${terminalText(execution.execution_id)} is paused until ${terminalText(recovery.expires_at)}.\n${action}\n`);
 }
+/** No receipt was read while the run is still going or paused. */
+function runCheckFeedback(executionId, receipt) {
+    return receipt ? checkFeedbackFromReceipt(executionId, receipt) : { availability: "pending", execution_id: executionId };
+}
 async function inspectExecution(solver, executionId, json) {
     const execution = await solver.executions.get(executionId);
     const terminal = TERMINAL_EXECUTION_STATES.has(execution.status);
@@ -1304,7 +1419,7 @@ async function inspectExecution(solver, executionId, json) {
         process.stdout.write(`${result ? `${terminalText(result.final_text, true)}\n` : ""}Execution ${terminalText(executionId)} — ${terminalText(execution.status)}\n${receipt ? `Receipt ${terminalText(executionId)}\n${[...receiptCostLines(receipt), ...runResultLines(receipt)].map(line => `${terminalText(line)}\n`).join("")}` : "Receipt pending\n"}`);
     }
     else {
-        emitJson({ operation: "run_inspect", execution, result, receipt });
+        emitJson({ operation: "run_inspect", execution, result, receipt, check_feedback: runCheckFeedback(executionId, receipt) });
     }
     if (terminal && execution.status !== "completed")
         process.exitCode = 1;
@@ -1359,15 +1474,86 @@ function emitRunRecovery(args, grant, preview, error, outputContext = {}) {
     }
     process.exitCode = 1;
 }
+/** Stops a run before it is submitted, with what the person can do next. */
+function emitRunRefusal(refusal, outputContext, problem = {}) {
+    if (interactive)
+        process.stderr.write(`${refusal.detail}\n${refusal.next_action.detail}\n`);
+    else
+        emitJson({ operation: "run", ...outputContext, ...refusal, ...problem });
+    process.exitCode = 2;
+}
+function readSavedCheck() {
+    return new HttpClient({ apiKey: process.env.SOLVERAPI_API_KEY,
+        baseUrl: process.env.SOLVERAPI_BASE_URL ?? DEFAULT_API_BASE_URL, }).request({ method: "GET", path: "check-selection" });
+}
+/** A printed retry names the approved check, so a later change to the saved
+ * check cannot change what the approval was given for. */
+function pinRunCheck(args, check) {
+    if (check.source === "blocked" || hasFlag(args, "--basic-check") || hasFlag(args, "--verifier-hash"))
+        return args;
+    if (check.source === "basic")
+        return [...args, "--basic-check"];
+    return [...args, ...(hasFlag(args, "--verifier-id") ? [] : ["--verifier-id", check.verifier_id]),
+        ...(check.verifier_hash ? ["--verifier-hash", check.verifier_hash] : [])];
+}
+function policyFromFlags(args) {
+    const maxCost = Number(flagValue(args, "--max-cost-usd"));
+    const maxRuntime = Number(flagValue(args, "--max-runtime-s"));
+    const dataClass = (flagValue(args, "--data-class") ?? "public");
+    const zeroInventoryBudget = maxCost === 0 && Boolean(flagValue(args, "--inventory-approval"));
+    if (!Number.isFinite(maxCost) || maxCost < 0 || maxCost === 0 && !zeroInventoryBudget || !Number.isInteger(maxRuntime) || maxRuntime <= 0) {
+        throw new InspectionUsageError("Without --preset, positive --max-cost-usd and --max-runtime-s are required; an original inventory approval may use a zero provider budget.");
+    }
+    if (!new Set(["public", "sandbox", "tenant_internal"]).has(dataClass)) {
+        throw new InspectionUsageError("--data-class must be public, sandbox, or tenant_internal");
+    }
+    return { data_classes: [dataClass], budget: { max_cost_usd: maxCost, max_runtime_s: maxRuntime } };
+}
+/** A retry is checked against the account it was sent from. Only a retry that
+ * may still be sent needs the current key's account; a read does not. */
+async function recordedAccountId(solver, recorded, terms) {
+    return recorded.execution_id ? terms.account_id : (await solver.account.get()).tenant_id;
+}
+/** Rebuilds a run that was already sent from the settings recorded with it, so
+ * a changed model, preset or price cannot keep its result from being read. The
+ * task and every flag must still match the original, or its hash refuses it. */
+async function recoverRecordedRun(solver, admission, args, objective, recorded, terms, replayKey) {
+    const mismatch = () => new RunAdmissionError("replay_request_mismatch", "Use the exact original approved request with this replay key.");
+    const check = await settleRunCheck({ verifier_id: flagValue(args, "--verifier-id"), verifier_hash: flagValue(args, "--verifier-hash"), basic: hasFlag(args, "--basic-check") }, { saved: readSavedCheck, check: id => solver.verifiers.get(id) }, recorded.check);
+    const armId = flagValue(args, "--arm-id") ?? terms.arm_id;
+    const suppliedPrice = flagValue(args, "--price-approval-sha256");
+    if (suppliedPrice && suppliedPrice !== terms.tested_byok?.price_approval_sha256)
+        throw mismatch();
+    const inventoryApprovalPath = flagValue(args, "--inventory-approval");
+    const original = { task: { objective }, policy: flagValue(args, "--preset") ? terms.policy : policyFromFlags(args),
+        routing: { required_arm_id: armId }, ...runCheckFields(check) };
+    const request = inventoryApprovalPath
+        ? { ...original, tested_byok: undefined, byok_inventory: await readInventoryRunApproval(inventoryApprovalPath) }
+        : { ...original, byok_inventory: undefined, tested_byok: terms.tested_byok };
+    const recovered = await admission.recoverAccepted({
+        context: { account_id: await recordedAccountId(solver, recorded, terms), request, arm_id: armId,
+            provider_id: terms.provider_id, access_lane: terms.access_lane, platform_fee_usd: null },
+        replayKey, recoverUncertain: true
+    });
+    if (!recovered)
+        return null;
+    return { request, ...recovered, recoveryArgs: pinnedRunArgs(args, check, request) };
+}
+/** A printed retry names the approved check and price. */
+function pinnedRunArgs(args, check, request) {
+    const price = request.tested_byok?.price_approval_sha256;
+    const pinned = pinRunCheck(args, check);
+    return price && !hasFlag(args, "--price-approval-sha256") ? [...pinned, "--price-approval-sha256", price] : pinned;
+}
 async function runExecution(solver, args, outputContext = {}) {
-    assertCommandFlags(args, 1, new Set(["--json", "--yes"]), new Set([
-        "--preset", "--objective", "--arm-id", "--verifier-id", "--max-cost-usd",
+    assertCommandFlags(args, 1, new Set(["--json", "--yes", "--basic-check"]), new Set([
+        "--preset", "--objective", "--arm-id", "--verifier-id", "--verifier-hash", "--max-cost-usd",
         "--max-runtime-s", "--data-class", "--idempotency-key", "--replay-key", "--execution-id",
         "--price-approval-sha256", "--inventory-approval",
     ]), true);
     const executionId = flagValue(args, "--execution-id");
     if (executionId) {
-        const other = ["--preset", "--objective", "--arm-id", "--verifier-id", "--max-cost-usd",
+        const other = ["--preset", "--objective", "--arm-id", "--verifier-id", "--verifier-hash", "--basic-check", "--max-cost-usd",
             "--max-runtime-s", "--data-class", "--idempotency-key", "--replay-key", "--price-approval-sha256", "--inventory-approval", "--yes"]
             .find(flag => hasFlag(args, flag));
         if (other || args.slice(1).some(value => !value.startsWith("--") && value !== executionId)) {
@@ -1381,8 +1567,15 @@ async function runExecution(solver, args, outputContext = {}) {
     if (hasFlag(args, "--idempotency-key") && hasFlag(args, "--replay-key")) {
         throw new InspectionUsageError("Pass one replay identity with --replay-key; --idempotency-key is its compatibility alias.");
     }
+    const verifierId = flagValue(args, "--verifier-id");
+    const verifierHash = flagValue(args, "--verifier-hash");
+    if (hasFlag(args, "--basic-check") && (verifierId || verifierHash)) {
+        throw new InspectionUsageError("Pass --basic-check or --verifier-id, not both. --basic-check runs without your own output check.");
+    }
+    if (verifierHash && !verifierId)
+        throw new InspectionUsageError("--verifier-hash needs --verifier-id: it names the reviewed definition of that check.");
     const positional = args.slice(1).filter((value, index, tail) => !value.startsWith("--")
-        && (index === 0 || !new Set(["--preset", "--objective", "--arm-id", "--verifier-id", "--max-cost-usd",
+        && (index === 0 || !new Set(["--preset", "--objective", "--arm-id", "--verifier-id", "--verifier-hash", "--max-cost-usd",
             "--max-runtime-s", "--data-class", "--idempotency-key", "--replay-key", "--execution-id", "--price-approval-sha256", "--inventory-approval"]).has(tail[index - 1])));
     const objective = flagValue(args, "--objective") ?? positional.join(" ");
     if (!objective)
@@ -1413,6 +1606,19 @@ async function runExecution(solver, args, outputContext = {}) {
         return;
     }
     const boundary = resolution.boundary;
+    const admission = new RunAdmissionStore({ boundary });
+    const suppliedReplayKey = flagValue(args, "--replay-key") ?? flagValue(args, "--idempotency-key");
+    const recorded = suppliedReplayKey ? await admission.recordedRun(suppliedReplayKey) : undefined;
+    if (suppliedReplayKey && recorded?.replay_window_closed) {
+        return emitRunRefusal(replayWindowClosedDocument(suppliedReplayKey), outputContext);
+    }
+    if (suppliedReplayKey && recorded?.terms) {
+        const recordedRun = await recoverRecordedRun(solver, admission, args, objective, recorded, recorded.terms, suppliedReplayKey);
+        if (recordedRun) {
+            process.stderr.write(`Replay key before submission: ${suppliedReplayKey}\n`);
+            return finishAdmittedRun(solver, admission, recordedRun, outputContext, "recover_same_run");
+        }
+    }
     const selection = await solver.tenantTemplates.current();
     const preset = flagValue(args, "--preset");
     const armId = flagValue(args, "--arm-id") ?? selection?.managed_arm_id;
@@ -1430,17 +1636,7 @@ async function runExecution(solver, args, outputContext = {}) {
         };
     }
     else {
-        const maxCost = Number(flagValue(args, "--max-cost-usd"));
-        const maxRuntime = Number(flagValue(args, "--max-runtime-s"));
-        const dataClass = (flagValue(args, "--data-class") ?? "public");
-        const zeroInventoryBudget = maxCost === 0 && Boolean(flagValue(args, "--inventory-approval"));
-        if (!Number.isFinite(maxCost) || maxCost < 0 || maxCost === 0 && !zeroInventoryBudget || !Number.isInteger(maxRuntime) || maxRuntime <= 0) {
-            throw new InspectionUsageError("Without --preset, positive --max-cost-usd and --max-runtime-s are required; an original inventory approval may use a zero provider budget.");
-        }
-        if (!new Set(["public", "sandbox", "tenant_internal"]).has(dataClass)) {
-            throw new InspectionUsageError("--data-class must be public, sandbox, or tenant_internal");
-        }
-        policy = { data_classes: [dataClass], budget: { max_cost_usd: maxCost, max_runtime_s: maxRuntime } };
+        policy = policyFromFlags(args);
     }
     const [account, selectedArm] = await Promise.all([solver.account.get(), solver.arms.get(armId)]);
     const authority = selectedArm.route_authority;
@@ -1454,12 +1650,19 @@ async function runExecution(solver, args, outputContext = {}) {
             || authority.model_deployment_id !== selectedArm.model_deployment_id)) || (!authority && !model)) {
         throw new InspectionUsageError("The selected arm's provider, immutable route permission or paid access lane is unavailable; no run was admitted.");
     }
+    // Only a new run stops here. One that was already submitted stays recoverable.
+    if (!recorded && accessLane === "millwork_pool" && account.managed_pool_quote_required === true) {
+        return emitRunRefusal(managedPoolQuoteRequiredDocument(), outputContext);
+    }
+    const check = await settleRunCheck({ verifier_id: verifierId, verifier_hash: verifierHash, basic: hasFlag(args, "--basic-check"), data_classes: policy.data_classes }, { saved: readSavedCheck, check: id => solver.verifiers.get(id) }, recorded?.check);
+    if (check.source === "blocked")
+        return emitRunRefusal(checkUnavailableDocument(check, "--basic-check"), outputContext);
+    if (authority && check.source !== "basic") {
+        return emitRunRefusal(checkUnavailableDocument({ verifier_id: check.verifier_id, reason: "not_supported_for_route" }, "--basic-check"), outputContext);
+    }
     let request = {
-        task: { objective }, policy, routing: { required_arm_id: armId },
-        ...(flagValue(args, "--verifier-id") ? { verifier_id: flagValue(args, "--verifier-id") } : {}),
+        task: { objective }, policy, routing: { required_arm_id: armId }, ...runCheckFields(check),
     };
-    const admission = new RunAdmissionStore({ boundary });
-    const suppliedReplayKey = flagValue(args, "--replay-key") ?? flagValue(args, "--idempotency-key");
     const suppliedPrice = flagValue(args, "--price-approval-sha256");
     const inventoryApprovalPath = flagValue(args, "--inventory-approval");
     if (authority) {
@@ -1495,8 +1698,9 @@ async function runExecution(solver, args, outputContext = {}) {
     }
     else if (!recovered && accessLane === "byok" && model?.tested_byok_access) {
         const deploymentId = model.deployment.model_deployment_id;
-        quote = await solver.modelCatalog.quote({ model_deployment_id: deploymentId,
-            provider_usage_budget_usd: policy.budget.max_cost_usd });
+        const priced = { model_deployment_id: deploymentId, provider_usage_budget_usd: policy.budget.max_cost_usd };
+        quote = await solver.modelCatalog.quote(request.verifier_id && request.verifier_hash
+            ? { ...priced, verifier_id: request.verifier_id, verifier_hash: request.verifier_hash } : priced);
         const currentConsent = testedByokRunConsent({ ...request, tested_byok: undefined, byok_inventory: undefined }, deploymentId, quote);
         request = { ...request, byok_inventory: undefined, tested_byok: suppliedPrice
                 ? { ...currentConsent, price_approval_sha256: suppliedPrice } : currentConsent };
@@ -1516,7 +1720,7 @@ async function runExecution(solver, args, outputContext = {}) {
             assertTestedByokFunding(account, quote.millwork_fee_usd);
         }
     };
-    const recoveryArgs = quote && !suppliedPrice ? [...args, "--price-approval-sha256", quote.price_approval_sha256] : args;
+    const recoveryArgs = pinnedRunArgs(args, check, request);
     const preview = recovered?.preview ?? previewRunRequest({ account_id: account.tenant_id, request, arm_id: armId,
         provider_id: providerId, access_lane: accessLane, platform_fee_usd: fee ?? null });
     const submissionIntent = suppliedReplayKey ? "recover_same_run" : "new_run";
@@ -1525,7 +1729,7 @@ async function runExecution(solver, args, outputContext = {}) {
     const costReview = { model_key: authority?.prepared_request.model ?? model.model.model_key, arm_id: armId,
         source_id: providerId, connection_id: authority?.connection_id
             ?? (model?.connection.access_lane === "byok" ? model.connection.connection_id : undefined),
-        access_lane: accessLane, data_classes: [...policy.data_classes], max_runtime_s: policy.budget.max_runtime_s,
+        access_lane: accessLane, check, data_classes: [...policy.data_classes], max_runtime_s: policy.budget.max_runtime_s,
         platform_fee_usd: fee ?? null, model_budget_usd: policy.budget.max_cost_usd,
         model_usage_payer: accessLane === "byok" ? "customer_provider_account" : "millwork_credit",
         combined_allowance_usd: preview.declared_maximum_usd,
@@ -1536,7 +1740,7 @@ async function runExecution(solver, args, outputContext = {}) {
         ...(quote ? { tested_byok_quote: quote,
             spending_authority: "This API key can spend using its existing tested customer-owned authority. The quote grants no new authority; host run approval is still required." } : {}) };
     if (interactive)
-        process.stderr.write(`${runPreviewLines(request).map(line => `${terminalText(line)}\n`).join("")}Model: ${terminalText(costReview.model_key)}\nProvider: ${terminalText(providerId)}\nLane: ${terminalText(accessLane)}\nData classes: ${costReview.data_classes.map(value => terminalText(value)).join(", ")}\nRuntime limit: ${costReview.max_runtime_s}s\nMillwork platform fee: ${fee === undefined ? "unavailable; review Billing" : `USD ${fee}`}\nModel usage budget: USD ${costReview.model_budget_usd} (${costReview.model_usage_payer})\nCombined allowance: ${costReview.combined_allowance_usd === null ? "unavailable" : `USD ${costReview.combined_allowance_usd}`}\n${costReview.budget_note}\nRequest hash: ${terminalText(preview.request_hash)}\nReplay key: ${terminalText(replayKey)}${suppliedReplayKey ? "" : " (generated for this new-run request)"}\n`);
+        process.stderr.write(`${runPreviewLines(request, check).map(line => `${terminalText(line)}\n`).join("")}Model: ${terminalText(costReview.model_key)}\nProvider: ${terminalText(providerId)}\nLane: ${terminalText(accessLane)}\nData classes: ${costReview.data_classes.map(value => terminalText(value)).join(", ")}\nRuntime limit: ${costReview.max_runtime_s}s\nMillwork platform fee: ${fee === undefined ? "unavailable; review Billing" : `USD ${fee}`}\nModel usage budget: USD ${costReview.model_budget_usd} (${costReview.model_usage_payer})\nCombined allowance: ${costReview.combined_allowance_usd === null ? "unavailable" : `USD ${costReview.combined_allowance_usd}`}\n${costReview.budget_note}\nRequest hash: ${terminalText(preview.request_hash)}\nReplay key: ${terminalText(replayKey)}${suppliedReplayKey ? "" : " (generated for this new-run request)"}\n`);
     else
         process.stderr.write(suppliedReplayKey
             ? `Replay key before submission: ${replayKey}\n`
@@ -1609,6 +1813,13 @@ async function runExecution(solver, args, outputContext = {}) {
         }
         grant = await admission.admit({ preview, replayKey, oneRunApproval: approval, beforeNewReservation: precheckFunding });
     }
+    return finishAdmittedRun(solver, admission, { request, preview, grant, recoveryArgs }, outputContext, submissionIntent);
+}
+/** Sends an admitted run once, or reads the one it already became. */
+async function finishAdmittedRun(solver, admission, run, outputContext, submissionIntent) {
+    const { request, preview, grant, recoveryArgs } = run;
+    const replayKey = grant.replay_key;
+    const command = replayCommand(recoveryArgs, replayKey);
     let execution;
     if (grant.action === "inspect" && grant.execution_id) {
         execution = await solver.executions.get(grant.execution_id);
@@ -1626,13 +1837,7 @@ async function runExecution(solver, args, outputContext = {}) {
                 && provesNoExecutionWasAccepted(error)) {
                 await admission.releaseAfterAuthoritativeRefusal(grant, `HTTP ${error.status}: ${error.message}`);
                 if (error.type.split("/").at(-1) === MANAGED_POOL_QUOTE_REQUIRED) {
-                    const refusal = managedPoolQuoteRequiredDocument();
-                    if (interactive)
-                        process.stderr.write(`${refusal.detail}\n${refusal.next_action.detail}\n`);
-                    else
-                        emitJson({ operation: "run", ...outputContext, ...refusal, status: error.status, request_id: safeErrorText(error.instance) });
-                    process.exitCode = 2;
-                    return;
+                    return emitRunRefusal(managedPoolQuoteRequiredDocument(), outputContext, { status: error.status, request_id: safeErrorText(error.instance) });
                 }
                 throw error;
             }
@@ -1642,7 +1847,7 @@ async function runExecution(solver, args, outputContext = {}) {
     }
     let current;
     try {
-        current = await waitForExecution(solver, execution, policy.budget.max_runtime_s);
+        current = await waitForExecution(solver, execution, request.policy.budget.max_runtime_s);
     }
     catch (error) {
         emitRunRecovery(recoveryArgs, grant, preview, error, outputContext);
@@ -1663,7 +1868,7 @@ async function runExecution(solver, args, outputContext = {}) {
         emitJson({ operation: "run", ...outputContext, request_preview: preview, replay_key: replayKey,
             submission_intent: submissionIntent,
             replay_command: command, authorization: { kind: grant.authorization_kind, authorization_id: grant.authorization_id },
-            execution: current, result, receipt });
+            execution: current, result, receipt, check_feedback: runCheckFeedback(current.execution_id, receipt) });
     if (TERMINAL_EXECUTION_STATES.has(current.status) && current.status !== "completed")
         process.exitCode = 1;
 }
@@ -1708,15 +1913,27 @@ async function runNamedVerifierCli(args) {
     if (!originalApproval.approval_token)
         throw new InspectionUsageError("The quote file must contain the original signed approval_token.");
     const executionRequest = { ...quoteInput.request, tested_byok: originalApproval };
-    const [account, currentQuote] = await Promise.all([solver.account.get(), solver.modelCatalog.quote(quoteInput)]);
-    const platformFee = checkedNamedVerifierQuote(executionRequest, currentQuote);
     const { boundary } = resolution;
     const admission = new RunAdmissionStore({ boundary });
-    const context = { account_id: account.tenant_id, request: executionRequest,
-        arm_id: quoteInput.request.routing.required_arm_id, provider_id: currentQuote.identity.source_id,
-        access_lane: "byok", platform_fee_usd: platformFee };
-    const recovered = await admission.recoverAccepted({ context, replayKey, recoverUncertain: true });
-    const preview = recovered?.preview ?? previewRunRequest(context);
+    const recorded = await admission.recordedRun(replayKey);
+    if (recorded?.replay_window_closed)
+        return emitRunRefusal(replayWindowClosedDocument(replayKey), {});
+    const original = { request: executionRequest, arm_id: quoteInput.request.routing.required_arm_id, access_lane: "byok" };
+    const recover = (context) => admission.recoverAccepted({ context, replayKey, recoverUncertain: true });
+    // The recorded settings come first: a changed price must not hide a run that was already sent.
+    let recovered = recorded?.terms ? await recover({ ...original, account_id: await recordedAccountId(solver, recorded, recorded.terms),
+        provider_id: recorded.terms.provider_id, platform_fee_usd: null }) : null;
+    let currentQuote;
+    let currentPreview;
+    if (!recovered) {
+        const [account, quote] = await Promise.all([solver.account.get(), solver.modelCatalog.quote(quoteInput)]);
+        const context = { ...original, account_id: account.tenant_id, provider_id: quote.identity.source_id,
+            platform_fee_usd: checkedNamedVerifierQuote(executionRequest, quote) };
+        currentQuote = quote;
+        currentPreview = previewRunRequest(context);
+        recovered = await recover(context);
+    }
+    const preview = recovered?.preview ?? currentPreview;
     let grant = recovered?.grant;
     if (!grant) {
         requireCurrentNamedVerifierApproval(originalApproval);

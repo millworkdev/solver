@@ -203,7 +203,7 @@ export async function runProviderLifecycle(solver, input, ui) {
     // Print the replay key before a mutation so a lost start response is recoverable.
     ui.write(`Continue rotation: ${shellCommand(command(baseArgs).npx_command)}\n`);
     const start = { sourceId: connection.source_id, authScheme: connection.auth_scheme,
-        ...(connection.auth_scheme === "api_key" ? { replaceConnectionId: connection.connection_id } : {}) };
+        ...(connection.auth_scheme === "api_key" || aws ? { replaceConnectionId: connection.connection_id } : {}) };
     let intent = input.handoffId ? await providerRead(solver.sourceCredentialHandoffs.poll(input.handoffId))
         : await solver.sourceCredentialHandoffs.start(start, { idempotencyKey: `${operationKey}:handoff` });
     assertHandoff(intent, connection, input.handoffId);
@@ -220,13 +220,12 @@ export async function runProviderLifecycle(solver, input, ui) {
         intent = { ...intent, continue_url: recovered.continue_url };
     }
     const resume = command([...baseArgs, "--handoff-id", intent.handoff_intent_id]);
-    const consentAction = intent.replace_connection_id
-        ? { type: "private_api_key_entry", detail: `Enter only the new API key for ${terminalText(connection.display_name)} on the private page.`, provider_access_url: keyHelp }
-        : providerConsentAction(connection.source_id, connection.auth_scheme);
+    const consentAction = providerConsentAction(connection.source_id, connection.auth_scheme, intent.replace_connection_id ? connection.display_name : undefined);
     const pending = () => ({ state: "action_required", connection: summary, human_handoff: {
             type: "human_browser_approval_required", action: consentAction.type,
             detail: consentAction.detail, source_id: connection.source_id,
-            ...(consentAction.provider_access_url ? { provider_access_url: consentAction.provider_access_url } : {}),
+            ...(intent.replace_connection_id ? { provider_access_url: keyHelp }
+                : consentAction.provider_access_url ? { provider_access_url: consentAction.provider_access_url } : {}),
             handoff_intent_id: intent.handoff_intent_id, expires_at: intent.expires_at,
             ...("continue_url" in intent ? { continue_url: intent.continue_url } : {}), ...resume,
         }, detail: "The replacement has not been installed. Complete the existing browser step, then run the continuation command. No paid run was started." });

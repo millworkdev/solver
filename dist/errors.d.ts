@@ -37,7 +37,7 @@ export interface ProblemBody {
     instance: string;
     errors?: FieldError[];
     retry_after_s?: number;
-    reason?: "agreement_terminated" | "agreement_recovery_required" | "price_changed" | "named_verifier_result_grant_required";
+    reason?: "agreement_terminated" | "agreement_recovery_required" | "price_changed" | "named_verifier_result_grant_required" | "selection_changed" | "definition_changed" | "retired" | "not_ready" | "connection_stopped" | "connection_unknown" | "proposal_baseline_changed" | "proposal_content_removed";
     customer_action?: ByokCustomerAction;
     /** Additive server recovery fields, including future codes, remain available. */
     [extension: string]: unknown;

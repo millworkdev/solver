@@ -33,6 +33,8 @@ export class ArmsResource {
             path: `arms/${encodeURIComponent(armId)}`,
             body: patch,
             idempotencyKey: opts?.idempotencyKey,
+            customerAction: "replacement_model_access" in patch
+                && "route_authority_id" in patch.replacement_model_access ? true : undefined,
         });
     }
     async disable(armId, opts) {
